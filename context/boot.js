@@ -26,8 +26,8 @@
     try { return await response.json(); }
     catch (_) { throw new Error('Invalid or incomplete JSON. Re-export and publish context.json.'); }
   }
-  async function loadGist(id) {
-    const gist = await getJSON('https://api.github.com/gists/' + id);
+  // The gist's current context.json, from an already fetched gist object.
+  async function gistDoc(gist) {
     const file = gist && gist.files && gist.files['context.json'];
     if (!file || typeof file !== 'object') throw new Error('This gist has no context.json.');
     // Plain text, only ever a fallback title for untitled exports.
@@ -44,6 +44,18 @@
       throw new Error('Unexpected context.json raw_url; expected HTTPS gist.githubusercontent.com.');
     }
     return {doc: await getJSON(raw.href), description};
+  }
+  // Point the rendered pages' relative links at this hosted viewer.
+  function hostLinks(gist) {
+    document.querySelectorAll('a[href^="index.html"],a[href^="questions.html"]').forEach(a => {
+      const match = /^(index|questions)\.html(#.*)?$/.exec(a.getAttribute('href'));
+      if (!match) return;
+      const url = new URL(location.href);
+      url.search = ''; url.searchParams.set('gist', gist);
+      if (match[1] === 'questions') url.searchParams.set('view', 'questions');
+      url.hash = match[2] || '';
+      a.setAttribute('href', url.pathname + url.search + url.hash);
+    });
   }
   function reveal() {
     let id;
@@ -76,13 +88,21 @@
       const id = params.get('gist');
       if (!validID(id || '')) throw new Error('Invalid gist ID; expected hexadecimal characters.');
       gist = id.toLowerCase();
-      if (params.has('view') && !['context', 'questions'].includes(params.get('view'))) throw new Error('Unknown view; use context or questions.');
+      if (params.has('view') && !['context', 'questions', 'history', 'diff'].includes(params.get('view'))) throw new Error('Unknown view; use context, questions, history or diff.');
     }
     const questions = hosted ? params.get('view') === 'questions' : document.body.dataset.view === 'questions';
     let doc, fallbackTitle = '';
     if (gist) {
       document.body.dataset.gist = gist;
-      ({doc, description: fallbackTitle} = await loadGist(gist));
+      const meta = await getJSON('https://api.github.com/gists/' + gist);
+      // Older revisions, their history and the changes between them.
+      if (['history', 'diff'].includes(params.get('view')) || params.has('rev')) {
+        if (typeof openContextHistory !== 'function') throw new Error('This viewer cannot show revisions.');
+        window.addEventListener('hashchange', reveal);
+        await openContextHistory({id: gist, meta, getJSON, gistDoc, hostLinks, reveal});
+        return;
+      }
+      ({doc, description: fallbackTitle} = await gistDoc(meta));
     } else {
       if (location.protocol === 'file:') throw new Error('Browsers block file:// JSON fetches. Serve this directory over HTTP, or export again with offlineHtml: true.');
       // Portable HTTP hosting keeps normal authenticated/redirect behavior;
@@ -91,15 +111,18 @@
     }
     renderContext(doc, questions, fallbackTitle);
     if (hosted) {
-      document.querySelectorAll('a[href^="index.html"],a[href^="questions.html"]').forEach(a => {
-        const match = /^(index|questions)\.html(#.*)?$/.exec(a.getAttribute('href'));
-        if (!match) return;
+      hostLinks(gist);
+      // A gist keeps every revision of context.json; link to them.
+      const nav = document.querySelector('main nav');
+      if (nav && typeof openContextHistory === 'function') {
+        const a = document.createElement('a');
         const url = new URL(location.href);
-        url.search = ''; url.searchParams.set('gist', gist);
-        if (match[1] === 'questions') url.searchParams.set('view', 'questions');
-        url.hash = match[2] || '';
-        a.setAttribute('href', url.pathname + url.search + url.hash);
-      });
+        url.search = ''; url.hash = '';
+        url.searchParams.set('gist', gist); url.searchParams.set('view', 'history');
+        a.href = url.pathname + url.search;
+        a.textContent = 'History';
+        nav.appendChild(a);
+      }
     }
     initContextInteractions(questions);
     window.addEventListener('hashchange', reveal);
