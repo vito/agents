@@ -231,6 +231,87 @@ test('JSON-backed Context exports', {timeout: 180000}, async t => {
       await page.goto(gistURL); await ready();
       assert.equal(await page.title(), doc.viewer.title);
     });
+    await t.test('hosted history walks revisions, diffs them and offers restores', async () => {
+      const sha = c => c.repeat(40);
+      const [r0, r1, r2, r3] = ['0', '1', '2', '3'].map(sha);
+      const latest = structuredClone(doc);
+      latest.viewer.title = 'Shipped <b>prep</b>';
+      latest.blocks.push({id: 'notes/newest', kind: 'note', text: 'Newest <img src=x onerror=window.pwned=1>'});
+      const middle = structuredClone(doc);
+      const oldest = structuredClone(doc);
+      oldest.blocks = oldest.blocks.filter(b => b.id !== 'notes/dropped');
+      oldest.blocks.find(b => b.id === 'notes/large').text = 'small payload\nolder line';
+      const bodies = {[r3]: JSON.stringify(latest), [r2]: JSON.stringify(middle, null, 2), [r1]: JSON.stringify(oldest, null, 2)};
+      const commit = (version, day) => ({version, committed_at: `2026-11-1${day}T10:00:00Z`, change_status: {additions: 2, deletions: 1}});
+      let calls = 0;
+      await page.route(apiURL, route => { calls++; return route.fulfill({json: {description: 'desc', owner: {login: 'example'}, history: [{version: r3}],
+        files: {'context.json': {content: bodies[r3]}}}}); });
+      await page.route(url => url.href.startsWith(apiURL + '/commits'), route => {
+        calls++;
+        const second = new URL(route.request().url()).searchParams.get('page') === '2';
+        if (second) return route.fulfill({json: [commit(r0, 6)]});
+        return route.fulfill({json: [commit(r3, 9), commit(r2, 8), commit(r1, 7)], headers: {
+          link: `<${apiURL}/commits?per_page=100&page=2>; rel="next"`, 'access-control-allow-origin': '*', 'access-control-expose-headers': 'Link'}});
+      });
+      const raws = [];
+      const revRaw = new RegExp(`^https://gist\\.githubusercontent\\.com/example/${gistID}/raw/([0-9a-f]{40})/context\\.json$`);
+      await page.route(revRaw, route => {
+        const rev = revRaw.exec(route.request().url())[1];
+        raws.push(rev);
+        return bodies[rev] ? route.fulfill({contentType: 'text/plain', body: bodies[rev]}) : route.fulfill({status: 404, body: 'missing'});
+      });
+      await page.goto(gistURL); await ready();
+      await page.locator('nav a').filter({hasText: 'History'}).click(); await ready();
+      assert.equal(page.url(), gistURL + '&view=history');
+      await expect(page.locator('h1')).toHaveText('Shipped <b>prep</b> — history');
+      await expect(page.locator('ol.revs li')).toHaveCount(3);
+      await page.getByRole('button', {name: 'Load older revisions'}).click();
+      await expect(page.locator('ol.revs li')).toHaveCount(4);
+      await expect(page.locator('#rev-more')).toHaveCount(0);
+      assert.equal(calls, 4); // the latest page, then the gist and two pages of revisions
+      // The middle revision's changes: one block added, one block's text edited.
+      await page.locator('ol.revs li').nth(1).getByRole('link', {name: 'Changes'}).click();
+      await expect(page.locator('main .sub').first()).toContainText('1 block added, 1 changed, 0 removed');
+      await expect(page.locator('.blk.added')).toContainText('notes/dropped');
+      await expect(page.locator('.blk.changed .diff .del')).toHaveText('-older line');
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('main .sub').first()).toContainText('page settings changed');
+      await expect(page.locator('.blk.added')).toContainText('Newest <img src=x onerror=window.pwned=1>');
+      await page.goBack();
+      await expect(page.locator('.blk.added')).toContainText('notes/dropped');
+      await page.keyboard.press('ArrowLeft');
+      // The oldest revision with context.json was its first: everything is new.
+      await expect(page.locator('main .sub').first()).toContainText(`context.json from nothing to ${r1.slice(0, 7)}`);
+      await page.locator('.rev-links a').filter({hasText: 'View after'}).click();
+      await expect(page.locator('.rev-bar')).toContainText('2 newer revisions since');
+      assert.equal(page.url(), gistURL + '&rev=' + r1);
+      assert.ok((await page.title()).endsWith('revision ' + r1.slice(0, 7)));
+      await expect(page.locator('[id="b-notes/large"]')).toContainText('older line');
+      await expect(page.locator('[id="b-notes/dropped"]')).toHaveCount(0);
+      await page.getByRole('button', {name: 'Copy restore prompt'}).click();
+      const prompt = await page.locator('#rev-prompt').inputValue();
+      assert.equal(await page.evaluate(() => window.copied), prompt);
+      assert.ok(prompt.includes(`importContext(from: "https://gist.github.com/${gistID}#${r1}", onConflict: REPLACE)`));
+      assert.ok(prompt.includes('blockDrop(ids: ["notes/dropped","notes/newest"], forget: true)'));
+      assert.ok(prompt.includes(`title: ${JSON.stringify(doc.viewer.title)}`));
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', {name: 'Download context.json'}).click()]);
+      assert.equal(download.suggestedFilename(), 'context.json');
+      assert.equal(await fs.readFile(await download.path(), 'utf8'), bodies[r1]);
+      await page.locator('.rev-links a').filter({hasText: 'Older'}).click();
+      await expect(page.getByRole('alert')).toContainText('has no context.json');
+      assert.equal(calls, 4); // moving between revisions asks the API nothing more
+      assert.equal(raws.filter(r => r === r2).length, 1); // each revision is fetched once
+      assert.ok(!raws.includes(r3)); // the gist response already held the latest
+      await page.goto(gistURL + '&rev=' + r3); await ready();
+      await expect(page.locator('.rev-bar')).toContainText('the latest');
+      await expect(page.locator('#rev-restore')).toHaveCount(0);
+      for (const [query, message] of [['&rev=abc', 'Invalid rev'], ['&view=questions&rev=' + r1, 'read-only'], ['&rev=' + sha('f'), 'not in this gist']]) {
+        await page.goto(gistURL + query);
+        await expect(page.getByRole('alert')).toContainText(message);
+      }
+      assert.equal(await page.evaluate(() => window.pwned), undefined);
+      assert.deepEqual(errors, []);
+    });
     await t.test('dark mode follows the system color scheme', async () => {
       const colors = () => page.evaluate(() => {
         const css = el => getComputedStyle(document.querySelector(el));

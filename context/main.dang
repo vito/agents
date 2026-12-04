@@ -867,8 +867,11 @@ type Context {
   For a gist: export JSON alone into a path of its own, with a title naming
   what it explains, then publish that directory. Open
   https://vito.github.io/agents/context/v1/?gist=<id>
-  (add &view=questions for the questions page). The shared viewer loads
-  context.json; do not upload HTML or renderer assets to the gist.
+  (add &view=questions for the questions page, &view=history for every
+  revision of the gist, with the changes between them and a prompt to
+  restore one). The shared viewer loads context.json; do not upload HTML or
+  renderer assets to the gist. Update the gist in place rather than
+  publishing a new one, so its history stays whole.
   importContext(from: "<gist id>") reads it back. To curate the page,
   write the curated content as Blocks (a status table, a checklist) and
   name them in lead.
@@ -1146,7 +1149,8 @@ type Context {
     Where to read: a workspace path (a directory, or a .json file); a git
     URL, optionally with #<ref> and :<path>
     ("https://github.com/org/repo#main:context"); or a gist, by id or URL
-    ("https://gist.github.com/<id>").
+    ("https://gist.github.com/<id>"), optionally at an older revision
+    ("https://gist.github.com/<id>#<revision>").
     """
     from: String! = "context",
     """
@@ -1540,8 +1544,10 @@ type Context {
     JSON and HTML need a title naming what the Context explains (the task,
     branch or pull request), not just "Context".
     View it at https://vito.github.io/agents/context/v1/?gist=<id> (append
-    &view=questions for the questions page). HTML is an optional portable
-    export; offlineHtml makes it self-contained for file:// viewing.
+    &view=questions for the questions page, &view=history for its
+    revisions); update that gist in place to keep its history. HTML is an
+    optional portable export; offlineHtml makes it self-contained for
+    file:// viewing.
     The in-session set does NOT survive recomposition
     (install/reload), so export before those. importContext loads an
     export back: a committed context/, a git URL, or a gist.

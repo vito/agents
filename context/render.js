@@ -1,5 +1,8 @@
 /* Shared trusted renderer. The loader passes data, never scripts from a gist. */
-function renderContext(doc, questions, fallbackTitle) {
+// Validate a whole context.json and normalize its blocks and viewer metadata,
+// throwing before anything is rendered. The hosted history view also uses it
+// to read older revisions without rendering them.
+function parseContext(doc) {
   'use strict';
   const kinds = ['glossary', 'fact', 'decision', 'design', 'result', 'question', 'note'];
   const fail = message => { throw new Error('Invalid Context schema: ' + message); };
@@ -62,6 +65,11 @@ function renderContext(doc, questions, fallbackTitle) {
     if (new Set(viewer[name]).size !== viewer[name].length || viewer[name].some(id => !known.has(id))) fail('viewer.' + name + ' must contain unique known block ids.');
   }
   if (viewer.ownQuestions.some(id => known.get(id).kind !== 'question' || !active(known.get(id)))) fail('viewer.ownQuestions must name active questions.');
+  return {kinds, all, known, numbered, active, live, gone, dropped, viewer};
+}
+function renderContext(doc, questions, fallbackTitle) {
+  'use strict';
+  const {kinds, all, known, numbered, active, live, gone, dropped, viewer} = parseContext(doc);
   // Exports from before titles were required say only the generic "Context";
   // the caller's fallback (a hosted gist's description) names them better.
   const fallback = typeof fallbackTitle === 'string' ? fallbackTitle.trim() : '';
