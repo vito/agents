@@ -115,7 +115,7 @@ type AgentsDev {
     null
   }
 
-  """Check JSON-backed HTML in Chromium: HTTP/gist loading, truncation, safe rendering, navigation, persistent question answers, and a gist's revision history, diffs and restore prompts."""
+  """Check JSON-backed HTML in Chromium: HTTP/gist loading, truncation, safe rendering, navigation, persistent question answers, and a gist's revision history, diffs and revert commands."""
   contextDynamicHtml(source: Workspace!): Void @check {
     print(testContextDynamicHtml(source: source))
     null

@@ -1,5 +1,5 @@
 /* Hosted viewer only: a gist's revisions of context.json, the changes between
-   them, and how to restore one. Read-only, like the rest of the viewer:
+   them, and how to revert to one. Read-only, like the rest of the viewer:
    nothing is written to the gist. The GitHub API is asked for the gist and
    its revision list once per page load; revision contents come from
    gist.githubusercontent.com, which its rate limit does not count, and
@@ -212,7 +212,7 @@ async function openContextHistory(options) {
 
   async function showHistory(token) {
     const title = await latestTitle();
-    let page = `<h1>${esc(title)} — history</h1><div class="sub">${plural(revisions.length, 'revision')}${next ? ' so far' : ''} of this gist, newest first. Open one to read the Context as it was then, see what changed in it, or restore it. Nothing here writes to the gist.</div>\n`;
+    let page = `<h1>${esc(title)} — history</h1><div class="sub">${plural(revisions.length, 'revision')}${next ? ' so far' : ''} of this gist, newest first. Open one to read the Context as it was then, see what changed in it, or revert the gist to it. Nothing here writes to the gist.</div>\n`;
     page += revNav([`<a href="${latestHref}">Latest</a>`]);
     page += '<ol class="revs">' + revisions.map((r, i) => {
       const lines = r.additions == null ? '' : `<span class="lines"><ins>+${r.additions}</ins> <del>−${r.deletions ?? 0}</del></span>`;
@@ -231,7 +231,7 @@ async function openContextHistory(options) {
     const i = await locate(sha);
     if (i < 0) throw new Error(`Revision ${short(sha)} is not in this gist's history.`);
     const r = revisions[i], older = await olderOf(i), newer = revisions[i - 1];
-    const [doc, latest] = await Promise.all([revision(sha), i ? revision(revisions[0].sha).catch(() => ({})) : null]);
+    const doc = await revision(sha);
     let bar = `<div class="rev-bar"><div><b>Revision ${revLink(r)}</b>, published ${when(r)} — ${i ? `${plural(i, 'newer revision')} since. <a href="${latestHref}">Latest</a>` : 'the latest.'}</div>`;
     bar += revNav([
       older ? go({rev: older.sha}, '← Older', ' data-key="older"') : '',
@@ -242,8 +242,10 @@ async function openContextHistory(options) {
       `<a href="${esc(onGitHub(sha))}">On GitHub ↗</a>`,
     ]);
     if (i && doc.model) {
-      bar += '<div class="rev-restore"><button id="rev-restore">Copy restore prompt</button><button id="rev-download" class="secondary">Download context.json</button><span class="toast" id="rev-toast"></span>' +
-        '<span class="sub">Hand the prompt to the agent that publishes this gist, or upload the file as the gist\'s context.json.</span><textarea id="rev-prompt" readonly></textarea></div>';
+      // A gist is a git repository: reverting is undoing every later commit.
+      bar += `<details class="rev-restore"><summary>Revert the gist to this revision</summary><pre id="rev-git">${esc(revertCommands(sha))}</pre>` +
+        '<button id="rev-copy" class="secondary">Copy commands</button><span class="toast" id="rev-toast"></span>' +
+        '<p class="sub">Needs push access to the gist. A session still holding the newer blocks publishes them again on its next export.</p></details>';
     }
     bar += '</div>\n';
     if (token !== seq) return;
@@ -259,44 +261,25 @@ async function openContextHistory(options) {
     const nav = main.querySelector('nav');
     if (nav) nav.insertAdjacentHTML('beforeend', go({view: 'history'}, 'History'));
     initContextInteractions(false);
-    const restore = document.getElementById('rev-restore');
-    if (restore) {
-      restore.addEventListener('click', () => {
-        const prompt = restorePrompt(r, doc.model, latest && latest.model);
-        const box = document.getElementById('rev-prompt');
-        box.style.display = 'block'; box.value = prompt;
-        copy(prompt);
-      });
-      document.getElementById('rev-download').addEventListener('click', () => {
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob([doc.text], {type: 'application/json'}));
-        a.download = 'context.json';
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-      });
-    }
+    const copyButton = document.getElementById('rev-copy');
+    if (copyButton) copyButton.addEventListener('click', () => copy(revertCommands(sha)));
     reveal();
   }
 
-  // What to tell the publishing agent to return its Context to revision r.
-  function restorePrompt(r, model, latest) {
-    const viewer = model.viewer, q = JSON.stringify;
-    const since = latest ? latest.all.map(b => b.id).filter(b => !model.known.has(b)) : [];
-    const title = generic(viewer.title) ? (description || '<name what this Context explains>') : viewer.title;
-    const steps = [`importContext(from: ${q('https://gist.github.com/' + id + '#' + r.sha)}, onConflict: REPLACE) to bring back every Block as that revision recorded it.`];
-    if (since.length) steps.push(`blockDrop(ids: ${q(since)}, forget: true) to delete the ${plural(since.length, 'Block')} added since, which that revision does not have (skip any this session does not hold).`);
-    else if (!latest) steps.push('Delete (blockDrop with forget: true) any Block that revision does not have.');
-    steps.push(`exportContext(formats: [JSON], path: <a new, empty directory>, title: ${q(title)}, repo: ${q(viewer.repo)}, lead: ${q(viewer.lead)}) with that revision's page settings. Use a directory no earlier export wrote to: a context.json already there would keep the deleted Blocks. Then publish its context.json to gist ${id}, so the gist's latest revision matches the restored one.`);
-    return `Restore the Context to revision ${r.sha} of gist https://gist.github.com/${id}` +
-      (r.at ? ` (published ${r.at.toISOString()})` : '') + ', undoing every change published since:\n\n' +
-      steps.map((s, n) => `${n + 1}. ${s}`).join('\n') +
-      '\n\nBlocks this session holds that never reached the gist are not part of that revision: keep or drop them as they deserve.\n';
+  // Undo every commit after sha in one new commit, keeping the history.
+  function revertCommands(sha) {
+    return `git clone https://gist.github.com/${id}.git && cd ${id}\n` +
+      `git revert --no-commit ${sha}..HEAD\n` +
+      `git commit -m "Revert to ${short(sha)}"\n` +
+      'git push\n';
   }
   function toast(t) { const el = document.getElementById('rev-toast'); if (el) { el.textContent = t; setTimeout(() => { el.textContent = ''; }, 2000); } }
   function copy(t) {
     const fallback = () => {
-      const box = document.getElementById('rev-prompt'); box.select();
-      try { document.execCommand('copy'); toast('Copied.'); } catch (_) { toast('Copy failed: select the prompt and copy it.'); }
+      const range = document.createRange(), sel = getSelection();
+      range.selectNodeContents(document.getElementById('rev-git'));
+      sel.removeAllRanges(); sel.addRange(range);
+      try { document.execCommand('copy'); toast('Copied.'); } catch (_) { toast('Copy failed: select the commands and copy them.'); }
     };
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(() => toast('Copied.'), fallback);
     else fallback();

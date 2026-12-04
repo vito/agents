@@ -868,8 +868,8 @@ type Context {
   what it explains, then publish that directory. Open
   https://vito.github.io/agents/context/v1/?gist=<id>
   (add &view=questions for the questions page, &view=history for every
-  revision of the gist, with the changes between them and a prompt to
-  restore one). The shared viewer loads context.json; do not upload HTML or
+  revision of the gist, with the changes between them and the git commands
+  to revert to one). The shared viewer loads context.json; do not upload HTML or
   renderer assets to the gist. Update the gist in place rather than
   publishing a new one, so its history stays whole.
   importContext(from: "<gist id>") reads it back. To curate the page,

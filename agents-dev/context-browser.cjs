@@ -231,7 +231,7 @@ test('JSON-backed Context exports', {timeout: 180000}, async t => {
       await page.goto(gistURL); await ready();
       assert.equal(await page.title(), doc.viewer.title);
     });
-    await t.test('hosted history walks revisions, diffs them and offers restores', async () => {
+    await t.test('hosted history walks revisions, diffs them and offers reverts', async () => {
       const sha = c => c.repeat(40);
       const [r0, r1, r2, r3] = ['0', '1', '2', '3'].map(sha);
       const latest = structuredClone(doc);
@@ -288,15 +288,12 @@ test('JSON-backed Context exports', {timeout: 180000}, async t => {
       assert.ok((await page.title()).endsWith('revision ' + r1.slice(0, 7)));
       await expect(page.locator('[id="b-notes/large"]')).toContainText('older line');
       await expect(page.locator('[id="b-notes/dropped"]')).toHaveCount(0);
-      await page.getByRole('button', {name: 'Copy restore prompt'}).click();
-      const prompt = await page.locator('#rev-prompt').inputValue();
-      assert.equal(await page.evaluate(() => window.copied), prompt);
-      assert.ok(prompt.includes(`importContext(from: "https://gist.github.com/${gistID}#${r1}", onConflict: REPLACE)`));
-      assert.ok(prompt.includes('blockDrop(ids: ["notes/dropped","notes/newest"], forget: true)'));
-      assert.ok(prompt.includes(`title: ${JSON.stringify(doc.viewer.title)}`));
-      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', {name: 'Download context.json'}).click()]);
-      assert.equal(download.suggestedFilename(), 'context.json');
-      assert.equal(await fs.readFile(await download.path(), 'utf8'), bodies[r1]);
+      await page.getByText('Revert the gist to this revision').click();
+      await page.getByRole('button', {name: 'Copy commands'}).click();
+      const commands = `git clone https://gist.github.com/${gistID}.git && cd ${gistID}\n` +
+        `git revert --no-commit ${r1}..HEAD\ngit commit -m "Revert to ${r1.slice(0, 7)}"\ngit push\n`;
+      assert.equal(await page.evaluate(() => window.copied), commands);
+      await expect(page.locator('#rev-git')).toHaveText(commands);
       await page.locator('.rev-links a').filter({hasText: 'Older'}).click();
       await expect(page.getByRole('alert')).toContainText('has no context.json');
       assert.equal(calls, 4); // moving between revisions asks the API nothing more
@@ -304,7 +301,7 @@ test('JSON-backed Context exports', {timeout: 180000}, async t => {
       assert.ok(!raws.includes(r3)); // the gist response already held the latest
       await page.goto(gistURL + '&rev=' + r3); await ready();
       await expect(page.locator('.rev-bar')).toContainText('the latest');
-      await expect(page.locator('#rev-restore')).toHaveCount(0);
+      await expect(page.locator('.rev-restore')).toHaveCount(0);
       for (const [query, message] of [['&rev=abc', 'Invalid rev'], ['&view=questions&rev=' + r1, 'read-only'], ['&rev=' + sha('f'), 'not in this gist']]) {
         await page.goto(gistURL + query);
         await expect(page.getByRole('alert')).toContainText(message);

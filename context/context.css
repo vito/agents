@@ -78,10 +78,10 @@ main.qs{padding-bottom:240px}
 #open-gist{margin:24px 0;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .rev-bar{background:var(--hl-bg);border:1px solid var(--line);border-left:4px solid var(--k-question);border-radius:8px;padding:10px 14px;margin:12px 0}
 .rev-links{display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0;font-weight:600}
-.rev-restore{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.rev-restore{margin-top:8px}.rev-restore summary{cursor:pointer;color:var(--link);font-weight:600}
+.rev-restore .toast{margin-left:8px}
 .rev-bar button,#rev-more{font:600 13px -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Helvetica,Arial,sans-serif;border:1px solid var(--fg);background:var(--fg);color:var(--bg);border-radius:6px;padding:5px 10px;cursor:pointer}
 .rev-bar button.secondary,#rev-more{background:var(--card);color:var(--fg)}
-#rev-prompt{display:none;width:100%;min-height:150px;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
 ol.revs{padding-left:0;list-style:none}
 ol.revs li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
 ol.revs .acts{display:flex;gap:12px;margin-left:auto}
