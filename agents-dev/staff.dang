@@ -194,11 +194,11 @@ let testStaffStatus(source: Workspace!): String! {
   cut.stop(kill: true)
   done.stop(kill: true)
   assert { lines.length == 2 }
-  assert("an unfinished turn is marked") { (lines[0] ?? "").hasPrefix("cut: IDLE, turn unfinished") and (lines[0] ?? "").contains("sendTo") }
+  assert("an unfinished turn is marked") { (lines[0] ?? "").hasPrefix("cut: IDLE, holds unstepped input") and (lines[0] ?? "").contains("sendTo") }
   assert("a finished turn is plain IDLE") { lines[1] == "done: IDLE" }
   # A stopped worker keeps the mark: its snapshot still holds the input.
   let stopped = roster.status.split("\n")
-  assert { (stopped[0] ?? "").hasPrefix("cut: STOPPED, turn unfinished") and stopped[1] == "done: STOPPED" }
+  assert { (stopped[0] ?? "").hasPrefix("cut: STOPPED, holds unstepped input") and stopped[1] == "done: STOPPED" }
   # A failed worker shows the first line of its error.
   let failed = llm.withWorkspace(base).spawn(name: "status-failed",
     handle: "staff-check-failed-" + Random.string, state: AgentState.FAILED, error: "boom\nsecond line")

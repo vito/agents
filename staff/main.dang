@@ -166,7 +166,8 @@ type Staff {
 
   Within a session, the same spawn from the same roster — same name, task,
   model and workspace — returns the worker it first hired rather than
-  hiring another.
+  hiring another, and sends it nothing new: if that worker already
+  finished (after a rewind, say), read it, or sendTo it with more work.
   """
   spawn(
     chief: Agent!,
@@ -284,9 +285,9 @@ type Staff {
 
   """
   One line per staff member: its name and lifecycle state (IDLE, RUNNING,
-  PAUSED, FAILED, STOPPED). An IDLE or STOPPED worker whose turn never
-  finished — it holds input no step consumed, as after a lost connection —
-  is marked so: sendTo continues it. A FAILED worker shows its error.
+  PAUSED, FAILED, STOPPED). An IDLE or STOPPED worker that holds input no
+  step consumed — a turn cut off, as by a lost connection — is marked so:
+  sendTo continues it. A FAILED worker shows its error.
   """
   status: String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): projects live lifecycle state — and with no args, a
@@ -485,7 +486,9 @@ type Staff {
     if (!agent.snapshot.sync.hasPending) {
       return toString(state)
     }
-    `${toString(state)}, turn unfinished: it holds input no step consumed (cut off, e.g. by a lost connection) — sendTo continues it`
+    # Input a reseed holds for the next turn (after the user compacts the
+    # worker, say) looks the same, so the mark names both.
+    `${toString(state)}, holds unstepped input: a turn cut off (e.g. by a lost connection) or input held for its next turn — sendTo continues it`
   }
 
   # The worker's own copy of the workspace: Agent.snapshot is its last
@@ -522,9 +525,9 @@ type Staff {
     - `status` lists members and their lifecycle states; `read` shows the
       tail of a worker's conversation. Use them to inspect progress, not to
       poll for completion — completions arrive as events. After a lost
-      connection, check `status`: a worker cut off mid-turn shows "turn
-      unfinished" and sends no event until it runs again; sendTo continues
-      it.
+      connection, check `status`: a worker cut off mid-turn "holds
+      unstepped input" and sends no event until it runs again; sendTo
+      continues it.
     - `interruptWorker` preempts a worker mid-task (progress kept, parked
       paused); a later sendTo resumes it.
 
