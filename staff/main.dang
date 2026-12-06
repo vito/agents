@@ -163,6 +163,11 @@ type Staff {
   until you harvest it, and reaches neither you nor any other worker. So
   hand it the change itself, not read-only investigation it has to write
   back to you in prose.
+
+  Within a session, the same spawn from the same roster — same name, task,
+  model and workspace — returns the worker it first hired rather than
+  hiring another, and sends it nothing new: if that worker already
+  finished (after a rewind, say), read it, or sendTo it with more work.
   """
   spawn(
     chief: Agent!,
@@ -184,9 +189,15 @@ type Staff {
     default model, unless an inherited entry picks one.
     """
     model: String = null,
-  ): Dagger.Staff! @cache(policy: FunctionCachePolicy.Never) {
-    # @cache(Never): composes, starts, and messages a real agent runtime —
-    # side effects that must actually run, never replay from cache.
+  ): Dagger.Staff! @cache(policy: FunctionCachePolicy.PerSession) {
+    # @cache(PerSession), not Never: within a session, the same spawn — same
+    # roster, chief, workspace, name, task and model — denotes the same
+    # worker. A client holding the result lazily (Dang does) re-sends the
+    # whole chain for every selection off it, so a Never spawn ran again per
+    # read, minting a duplicate worker each time (LLM.spawn mints a new
+    # instance per evaluation) that no roster held. Caching per session turns
+    # those re-evaluations into the first call's result; a different roster
+    # or argument still spawns, and the roster refuses a repeated name.
     if (name == "chief") {
       raise `staff member name "chief" is reserved for the chief in worker rosters`
     }
@@ -274,7 +285,9 @@ type Staff {
 
   """
   One line per staff member: its name and lifecycle state (IDLE, RUNNING,
-  PAUSED, FAILED, STOPPED).
+  PAUSED, FAILED, STOPPED). An IDLE or STOPPED worker that holds input no
+  step consumed — a turn cut off, as by a lost connection — is marked so:
+  sendTo continues it. A FAILED worker shows its error.
   """
   status: String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): projects live lifecycle state — and with no args, a
@@ -282,7 +295,7 @@ type Staff {
     if (agents.isEmpty) {
       "(none)"
     } else {
-      agents.map { name, agent => `${name}: ${toString(agent.state)}` }.values.join("\n")
+      agents.map { name, agent => `${name}: ${stateLine(agent)}` }.values.join("\n")
     }
   }
 
@@ -455,6 +468,29 @@ type Staff {
     }
   }
 
+  # A member's state for status. IDLE alone cannot tell a finished turn from
+  # one cut off: a worker restored after its session ended (the user's client
+  # disconnected, say) is IDLE, with its interrupted turn's input still
+  # pending on its last committed step, and no event announces it — so look
+  # for that input. A worker stopped mid-turn is told apart the same way.
+  let stateLine(agent: Agent!): String! {
+    let state = agent.state
+    if (state == AgentState.FAILED) {
+      let why = agent.error.split("\n")[0] ?? ""
+      let short = if (why.length > 200) { why.truncate(200) + "…" } else { why }
+      return `FAILED: ${short} — sendTo retries it`
+    }
+    if (state != AgentState.IDLE and state != AgentState.STOPPED) {
+      return toString(state)
+    }
+    if (!agent.snapshot.sync.hasPending) {
+      return toString(state)
+    }
+    # Input a reseed holds for the next turn (after the user compacts the
+    # worker, say) looks the same, so the mark names both.
+    `${toString(state)}, holds unstepped input: a turn cut off (e.g. by a lost connection) or input held for its next turn — sendTo continues it`
+  }
+
   # The worker's own copy of the workspace: Agent.snapshot is its last
   # committed conversation, and LLM.workspace the workspace bound to it.
   #
@@ -488,7 +524,10 @@ type Staff {
       the question's attribution header (e.g. "#3").
     - `status` lists members and their lifecycle states; `read` shows the
       tail of a worker's conversation. Use them to inspect progress, not to
-      poll for completion — completions arrive as events.
+      poll for completion — completions arrive as events. After a lost
+      connection, check `status`: a worker cut off mid-turn "holds
+      unstepped input" and sends no event until it runs again; sendTo
+      continues it.
     - `interruptWorker` preempts a worker mid-task (progress kept, parked
       paused); a later sendTo resumes it.
 
