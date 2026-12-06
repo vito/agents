@@ -183,6 +183,32 @@ let testStaffSpawnOnce(source: Workspace!): String! {
   "Staff spawn-once checks passed."
 }
 
+let testStaffStatus(source: Workspace!): String! {
+  let base = source.git.head.asWorkspace
+  # Never started, as a restored agent is: IDLE either way. One holds input
+  # no step consumed — the shape a worker cut off mid-turn is restored in.
+  let cut = llm.withWorkspace(base).withPrompt("unstepped").spawn(name: "status-cut")
+  let done = llm.withWorkspace(base).spawn(name: "status-done")
+  let roster = staff.withWorker("cut", cut).withWorker("done", done)
+  let lines = roster.status.split("\n")
+  cut.stop(kill: true)
+  done.stop(kill: true)
+  assert { lines.length == 2 }
+  assert("an unfinished turn is marked") { (lines[0] ?? "").hasPrefix("cut: IDLE, turn unfinished") and (lines[0] ?? "").contains("sendTo") }
+  assert("a finished turn is plain IDLE") { lines[1] == "done: IDLE" }
+  # A stopped worker keeps the mark: its snapshot still holds the input.
+  let stopped = roster.status.split("\n")
+  assert { (stopped[0] ?? "").hasPrefix("cut: STOPPED, turn unfinished") and stopped[1] == "done: STOPPED" }
+  # A failed worker shows the first line of its error.
+  let failed = llm.withWorkspace(base).spawn(name: "status-failed",
+    handle: "staff-check-failed-" + Random.string, state: AgentState.FAILED, error: "boom\nsecond line")
+  let failure = staff.withWorker("failed", failed).status
+  failed.stop(kill: true)
+  assert { failure == "failed: FAILED: boom — sendTo retries it" }
+  assert { staff.status == "(none)" }
+  "Staff status checks passed."
+}
+
 let testStaffPeers(source: Workspace!): String! {
   let base = source.git.head.asWorkspace
   let root = "staff-peers-check-" + Random.string
