@@ -391,6 +391,134 @@ let testContextExportRoundTrip(source: Workspace!): String! {
   "Context export/import round-trip checks passed."
 }
 
+# A git repository served over git://, standing in for a gist: its root
+# holds `dir`'s files, committed.
+let contextGitServer(dir: Directory!): {{server: Service!, url: String!}}! {
+  let fixture = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+    .withDirectory("/repo", dir)
+    .withWorkdir("/repo")
+    .withExec(["sh", "-eu", "-c", """
+      git init -b main
+      git config user.name 'Context Test'
+      git config user.email context@example.com
+      export GIT_AUTHOR_DATE=2026-09-15T12:00:00Z
+      export GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
+      git add .
+      git commit -m published
+    """])
+  let server = contributorCheckoutServer(fixture)
+  {{server: server, url: server.endpoint(port: 9418, scheme: "git") + "/repo"}}
+}
+
+let gistExportJson(ctx: Context!, gist: String!, title: String = null): String! {
+  directory.withChanges(ctx.exportContext(source: scratch, path: "tmp/gist",
+    formats: [ContextExportFormat.JSON], title: title, gist: gist)).file("tmp/gist/context.json").contents
+}
+
+let testContextExportGist(source: Workspace!): String! {
+  # Another session published this gist: a titled, curated page, one of its
+  # own Blocks, and a question that took Q-1.
+  let other = context
+    .blockWrite("notes/other", ContextBlockKind.NOTE, "from another session")
+    .blockWrite("questions/old", ContextBlockKind.QUESTION, "old?", priority: p2, summary: "Old?")
+  let page = directory.withChanges(other.exportContext(source: scratch, path: "out",
+    formats: [ContextExportFormat.JSON], title: "Gist title", repo: "o/r", lead: ["notes/other"])).directory("out")
+  let published = contextGitServer(page)
+  # One published as flat markdown only, with a stray file beside it.
+  let flatGist = contextGitServer(markdownOf(context.blockWrite("notes/md-only", ContextBlockKind.NOTE, "markdown only"), flat: true)
+    .withNewFile("README.md", "kept\n"))
+  let empty = contextGitServer(directory.withNewFile("README.md", "no export yet\n"))
+  let url = published.url
+  let mine = context.blockWrite("notes/mine", ContextBlockKind.NOTE, "this session");
+  {
+    # Exporting for that gist refreshes its context.json: the title, the
+    # curation and the other session's Blocks and Q-number carry over,
+    # without a title. The session's Blocks come first, then the gist's own.
+    let doc: {{viewer: {{title: String!, repo: String!, lead: [String!]!}}!, question_count: Int!, blocks: [{{id: String!}}!]!}}! =
+      JSON.decode(gistExportJson(mine, url))
+    assert { doc.viewer.title == "Gist title" and doc.viewer.repo == "o/r" and doc.viewer.lead == ["notes/other"] }
+    assert { doc.blocks.map { b => b.id } == ["notes/mine", "questions/old", "notes/other"] }
+    assert { doc.question_count == 1 }
+    # What the caller passes still wins.
+    let retitled: {{viewer: {{title: String!, repo: String!, lead: [String!]!}}!}}! = JSON.decode(directory.withChanges(
+      mine.exportContext(source: scratch, path: "tmp/gist", formats: [ContextExportFormat.JSON],
+        title: "New title", repo: "x/y", lead: ["notes/mine"], gist: url)).file("tmp/gist/context.json").contents)
+    assert { retitled.viewer.title == "New title" and retitled.viewer.repo == "x/y" and retitled.viewer.lead == ["notes/mine"] }
+    # A session with a question of its own numbered over the gist's must
+    # import the gist first; the error says how.
+    let asking = mine.blockWrite("questions/mine", ContextBlockKind.QUESTION, "mine?", priority: p2, summary: "Mine?")
+    let clash = gistExportJson(asking, url) rescue { e: Error => e.message }
+    assert { clash.contains("importContext(from: \"" + url + "\", onConflict: KEEP)") }
+    let reconciled = asking.importContext(source: scratch, from: url, onConflict: ContextImportConflict.KEEP)
+    let merged: {{question_count: Int!, blocks: [{{id: String!, number: Int}}!]!}}! = JSON.decode(gistExportJson(reconciled, url))
+    assert { merged.question_count == 2 and merged.blocks.length == 4 }
+    # A markdown gist: path becomes a copy of its files, so the other
+    # session's Block and the stray file are published again, not deleted.
+    let flatCopy = directory.withChanges(mine.exportContext(source: scratch, path: "tmp/gist",
+      formats: [ContextExportFormat.MARKDOWN], flat: true, gist: flatGist.url)).directory("tmp/gist")
+    assert { flatCopy.entries == ["README.md", "notes~md-only.md", "notes~mine.md"] }
+    # Stale files at path go: it mirrors the gist.
+    let stale = directory.withNewFile("tmp/gist/old.md", "stale\n").asWorkspace
+    assert { mine.exportContext(source: stale, path: "tmp/gist", formats: [ContextExportFormat.JSON], gist: url)
+      .removedPaths.filter { p => !p.hasSuffix("/") } == ["tmp/gist/old.md"] }
+    # So path must not be the workspace root.
+    let root = directory.withChanges(mine.exportContext(source: scratch, path: "", formats: [ContextExportFormat.JSON], gist: url)).entries rescue { e: Error => [e.message] }
+    assert { (root[0] ?? "").contains("directory of its own") }
+    # A gist without a Context yet is a fresh export: it needs a title.
+    let untitled = gistExportJson(mine, empty.url) rescue { e: Error => e.message }
+    assert { untitled.contains("name a title") }
+    let fresh: {{viewer: {{title: String!}}!, blocks: [{{id: String!}}!]!}}! = JSON.decode(gistExportJson(mine, empty.url, title: "Fresh"))
+    assert { fresh.viewer.title == "Fresh" and fresh.blocks.map { b => b.id } == ["notes/mine"] }
+    # importContext reads the same git:// URL.
+    assert { context.importContext(source: scratch, from: url).blockIndex.contains("notes/other") }
+    null
+  } rescue { e: Error => {
+    published.server.stop
+    flatGist.server.stop
+    empty.server.stop
+    raise e.message
+  }}
+  published.server.stop
+  flatGist.server.stop
+  empty.server.stop
+  "Context gist export checks passed."
+}
+
+let testContextImportAt(source: Workspace!): String! {
+  # A worker revised a Block both Contexts hold and wrote one of its own; it
+  # exports just those and commits them, as markdown and as JSON.
+  let chief = context
+    .blockWrite("facts/shared", ContextBlockKind.FACT, "first take")
+    .blockWrite("notes/chief", ContextBlockKind.NOTE, "only the chief's")
+  let worker = context
+    .blockWrite("facts/shared", ContextBlockKind.FACT, "revised by the worker")
+    .blockWrite("notes/worker", ContextBlockKind.NOTE, "only the worker's")
+    .blockWrite("notes/scratch", ContextBlockKind.NOTE, "not handed back")
+  let base = source.git.head.asWorkspace
+  let handed = ["facts/shared", "notes/worker"]
+  let exported = base
+    .withChanges(worker.exportContext(source: base, path: "handoff", ids: handed))
+    .withChanges(worker.exportContext(source: base, path: "handoff-json", ids: handed,
+      formats: [ContextExportFormat.JSON], title: "Handoff"))
+  let commit = exported.withCommit(changes: exported.git.uncommitted, message: "handoff",
+    date: "2026-09-15T12:00:00Z").git.head
+  # The chief's workspace has neither path: `at` reads them in the commit.
+  let clash = chief.importContext(source: scratch, from: "handoff", at: commit).blockIndex rescue { e: Error => e.message }
+  assert { clash.contains("already in the Context: facts/shared") }
+  [chief.importContext(source: scratch, from: "handoff", at: commit, onConflict: ContextImportConflict.REPLACE),
+    chief.importContext(source: scratch, from: "./handoff-json/context.json", at: commit, onConflict: ContextImportConflict.REPLACE)].each { taken =>
+    let doc = taken.compose(maxChars: 0)
+    assert { doc.contains("revised by the worker") and !doc.contains("first take") }
+    assert { doc.contains("only the worker's") and doc.contains("only the chief's") }
+    assert { !doc.contains("not handed back") }
+  }
+  let missing = chief.importContext(source: scratch, from: "elsewhere", at: commit).blockIndex rescue { e: Error => e.message }
+  assert { missing != "" and !missing.contains("block(s)") }
+  "Context import-at checks passed."
+}
+
 # Selection narrows what is written; the formats and from: are validated.
 let testContextExportSelection(source: Workspace!): String! {
   let fixture = contextIoFixture
@@ -1027,10 +1155,53 @@ let testContextPin: String! {
   "Context metadata-only pin checks passed."
 }
 
-# The agent sees eight tools: curate, query, move.
+let testContextEdit: String! {
+  let ctx = context
+    .blockWrite("facts/prior", ContextBlockKind.FACT, "prior")
+    .blockWrite("questions/q", ContextBlockKind.QUESTION, "line one\nline two\nline two", tags: ["t"],
+      pin: true, supersedes: ["facts/prior"], priority: p2, blocks: "release", summary: "Question?",
+      options: ["yes", "no"], recommended: "A")
+    .blockWrite("notes/drop", ContextBlockKind.NOTE, "keep this text", pin: true)
+    .blockDrop(["notes/drop"])
+  # Only the payload changes: exact exported JSON equality after the same
+  # replacement proves kind, tags, pin, links, status, the Q-number and
+  # question fields all survive.
+  let edited = ctx.blockEdit("Q-1", "line one", "line 1")
+  assert { jsonOf(edited).contents == jsonOf(ctx).contents.replace("line one", "line 1") }
+  # The listing is unchanged (the headline's pin cost follows the text).
+  assert { edited.blockIndex.split("\n", limit: 2)[1] == ctx.blockIndex.split("\n", limit: 2)[1] }
+  # oldText spans lines and matches exactly.
+  assert { ctx.blockEdit("questions/q", "one\nline", "one\nLINE").compose(ids: ["Q-1"]).contains("line one\nLINE two\nline two") }
+  # A repeated match needs more context, or replaceAll.
+  let twice = ctx.blockEdit("Q-1", "line two", "2").blockIndex rescue { e: Error => e.message }
+  assert { twice.contains("2 times") and twice.contains("replaceAll") }
+  let all = ctx.blockEdit("Q-1", "line two", "line 2", replaceAll: true)
+  assert { all.compose(ids: ["Q-1"], maxChars: 0).contains("line one\nline 2\nline 2") }
+  # Deleting part of the text is an empty newText.
+  assert { ctx.blockEdit("Q-1", "\nline two", "", replaceAll: true).compose(ids: ["Q-1"], maxChars: 0).contains("TL;DR: Question?\n\nline one\n\nOptions:") }
+  # An edit keeps a dropped Block dropped: it is not a revival.
+  let fixed = ctx.blockEdit("notes/drop", "keep", "kept")
+  let doc = fixed.compose(ids: ["notes/drop"])
+  assert { doc.contains("kept this text") and doc.contains("(dropped") }
+  assert { fixed.orient.contains("1 of 1 active pin(s)") }
+  # Validation: nothing changes on a refused edit.
+  [
+    {{id: "missing", old: "x", want: "no block"}},
+    {{id: "Q-9", old: "x", want: "no question Q-9"}},
+    {{id: "Q-1", old: "", want: "oldText is empty"}},
+    {{id: "Q-1", old: "absent", want: "does not occur"}},
+    {{id: "facts/prior", old: "prior", want: "without a text payload"}},
+  ].each { c =>
+    let msg = ctx.blockEdit(c.id, c.old, "").blockIndex rescue { e: Error => e.message }
+    assert(message: c.want) { msg.contains(c.want) }
+  }
+  "Context edit checks passed."
+}
+
+# The agent sees nine tools: curate, query, move.
 let testContextTools: String! {
   let tools = context.agent(llm).tools
-  ["blockWrite", "blockPin", "blockDrop", "blockIndex", "orient", "compose", "exportContext", "importContext"].each { t =>
+  ["blockWrite", "blockEdit", "blockPin", "blockDrop", "blockIndex", "orient", "compose", "exportContext", "importContext"].each { t =>
     assert(message: t) { tools.contains(t) }
   }
   ["blockRead", "blockPrune", "promote", "importBlocks", "exportJson", "exportMarkdown", "exportHtml", "exportGist"].each { t =>

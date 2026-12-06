@@ -91,7 +91,13 @@ type AgentsDev {
     null
   }
 
-  """Check the context agent sees its eight tools."""
+  """Check blockEdit's exact-match replacement changes only the payload, keeps status, and refuses ambiguous, missing or emptying edits."""
+  contextEdit: Void @check {
+    print(testContextEdit)
+    null
+  }
+
+  """Check the context agent sees its nine tools."""
   contextTools: Void @check {
     print(testContextTools)
     null
@@ -100,6 +106,18 @@ type AgentsDev {
   """Check every export format and layout round-trips through importContext: JSON, nested and flat markdown, a gist's layout, the default context/."""
   contextExportRoundTrip(source: Workspace!): Void @check {
     print(testContextExportRoundTrip(source: source))
+    null
+  }
+
+  """Check exportContext(gist:) refreshes the gist's context.json, keeping its title, other sessions' Blocks and Q-number high-water mark, against a git:// fixture."""
+  contextExportGist(source: Workspace!): Void @check {
+    print(testContextExportGist(source: source))
+    null
+  }
+
+  """Check importContext(at:) reads Blocks another agent exported and committed, as markdown or JSON, from that commit."""
+  contextImportAt(source: Workspace!): Void @check {
+    print(testContextImportAt(source: source))
     null
   }
 

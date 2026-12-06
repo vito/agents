@@ -22,8 +22,10 @@
 #     Full reads are explicit, not automatic context injection.
 #   * The reflex. The @agent system prompt (which survives compaction along
 #     with the tools) teaches the discipline — write on resolution, drop on
-#     irrelevance, compose on doubt — and every mutation prints the updated
-#     index, so the tail of the transcript always carries the set's shape.
+#     irrelevance, compose on doubt — and every mutation prints a short
+#     confirmation under the index's headline (counts and pin cost), so the
+#     tail of the transcript carries the set's shape without a listing that
+#     grows with it; blockIndex lists every Block.
 #
 # Scope: the SESSION half of the Context/Blocks design
 # (https://gist.github.com/vito/6c12ba8aff1e3576f9ce2b9d446540f0). The
@@ -33,11 +35,11 @@
 # resolve() is not here either, because it is composition: hand the noisy
 # legwork to a staff worker, then blockWrite only the distilled answer.
 #
-# The tools follow a Context's lifecycle: curate (blockWrite, blockPin,
-# blockDrop), query (orient, blockIndex, compose), and move — exportContext
-# writes markdown, JSON or a self-contained HTML page (io.dang, html.dang)
-# into the pending changes, and importContext reads them back from the
-# workspace, a git URL or a gist. Transport is the caller's: nothing here
+# The tools follow a Context's lifecycle: curate (blockWrite, blockEdit,
+# blockPin, blockDrop), query (orient, blockIndex, compose), and move —
+# exportContext writes markdown, JSON or a self-contained HTML page (io.dang,
+# html.dang) into the pending changes, and importContext reads them back from
+# the workspace, a git URL or a gist. Transport is the caller's: nothing here
 # knows GitHub; publish a gist from the exports with whatever tools you have.
 #
 # Caveats:
@@ -256,6 +258,25 @@ let withPin(b: Block!, pin: Boolean!): Block! {
     text: b.text,
     tags: b.tags,
     pin: pin,
+    superseded: b.superseded,
+    supersedes: b.supersedes,
+    number: b.number,
+    dropped: b.dropped,
+    priority: b.priority,
+    blocks: b.blocks,
+    summary: b.summary,
+    options: b.options,
+  )
+}
+
+# An edit changes only the payload: status, links and question fields stay.
+let withText(b: Block!, text: String!): Block! {
+  Block(
+    address: b.address,
+    kind: b.kind,
+    text: text,
+    tags: b.tags,
+    pin: b.pin,
     superseded: b.superseded,
     supersedes: b.supersedes,
     number: b.number,
@@ -573,10 +594,19 @@ type Context {
         summary: brief,
         options: offered,
       ))
-    let short = if (number == null) { "" } else { ` (Q-${toString(number)})` }
+    # A short confirmation, not the whole index: with hundreds of Blocks the
+    # listing buried the one line that mattered (a new question's number).
+    let how = if (prior == null) {
+      "new"
+    } else if (isActive(prior)) {
+      "replaced"
+    } else {
+      "revived"
+    }
+    let short = if (number == null) { ` (${how})` } else { ` (Q-${toString(number)}, ${how})` }
     let note = if (targets.isEmpty) { "" } else { `, superseding ${targets.join(", ")}` }
     let warned = if (warnings.isEmpty) { "" } else { "\n" + warnings.join("\n") }
-    print(`wrote ${addr}${short}${note}${warned}` + "\n\n" + blockIndex)
+    print(`wrote ${addr}${short}${note}${warned}` + "\n" + shape)
     self
   }
 
@@ -591,6 +621,15 @@ type Context {
     if (blocks.isEmpty) {
       return "The Context is empty — no Blocks yet. blockWrite records the first."
     }
+    shape + "\n" + ordered.map { b => "  " + indexLine(b) }.join("\n")
+  }
+
+  # blockIndex's headline: counts, the active pins' rendered cost, and the
+  # warning to curate them when they exceed the orientation budget. Every
+  # mutation prints it under its confirmation, so the tail of the transcript
+  # carries the set's shape without the per-Block listing, which grows with
+  # the set; blockIndex lists every Block.
+  let shape: String! {
     let all = ordered
     let active = all.filter { b => isActive(b) }
     let pinned = active.filter { b => b.pin }
@@ -615,8 +654,7 @@ type Context {
     let warning = if (pinChars > 12000) {
       "\nwarning: active pins exceed the 12000-character orientation budget (which also includes metadata); curate with blockPin(ids: [...], pin: false), not deletion."
     } else { "" }
-    headline + `; active pin rendered cost: ${toString(pinChars)} character(s)` + warning +
-      "\n" + all.map { b => "  " + indexLine(b) }.join("\n")
+    headline + `; active pin rendered cost: ${toString(pinChars)} character(s)` + warning
   }
 
   """
@@ -639,7 +677,52 @@ type Context {
       if (addrs.contains(id)) { withPin(b, pin) } else { b }
     }
     let verb = if (pin) { "pinned" } else { "unpinned" }
-    print(`${verb} ${addrs.join(", ")}` + "\n\n" + blockIndex)
+    print(`${verb} ${addrs.join(", ")}` + "\n" + shape)
+    self
+  }
+
+  """
+  Edit part of a Block's text by exact-match replacement, like editing a
+  file: oldText must occur exactly once in the payload (or pass replaceAll)
+  and is replaced by newText. Everything else stays as it is — kind, tags,
+  pin, status, links, Q-number and question fields — so fixing a line does
+  not mean rewriting the Block. compose(ids: [...], maxChars: 0) shows the
+  text to match: everything under the header except a question's "TL;DR:"
+  line and "Options:" list, its summary and options, which blockWrite
+  rewrites.
+  """
+  blockEdit(
+    """The Block's id (or Q-number)."""
+    id: String!,
+    """
+    The exact text to replace, whitespace and line breaks included. Include
+    enough surrounding text to make it unique.
+    """
+    oldText: String!,
+    """The replacement; empty deletes oldText."""
+    newText: String!,
+    """Replace every occurrence instead of requiring exactly one."""
+    replaceAll: Boolean! = false,
+  ): Context! {
+    let b = mustGet(id)
+    let addr = b.address
+    if (oldText == "") {
+      raise "oldText is empty — name the exact text to replace (blockWrite rewrites a whole Block)"
+    }
+    let count = b.text.split(oldText).length - 1
+    if (count == 0) {
+      raise `oldText does not occur in the text of "${addr}" — compose(ids: ["${addr}"], maxChars: 0) shows it as it is`
+    }
+    if (count > 1 and !replaceAll) {
+      raise `oldText occurs ${toString(count)} times in "${addr}" — include more surrounding text to make it unique, or pass replaceAll: true`
+    }
+    let text = b.text.replace(oldText, newText, count: if (replaceAll) { -1 } else { 1 })
+    if (text.trimSpace == "") {
+      raise `the edit would leave "${addr}" without a text payload — blockDrop it instead`
+    }
+    self.blocks = blocks.with(addr, withText(b, text))
+    let times = if (count == 1) { "" } else { ` (${toString(count)} occurrences)` }
+    print(`edited ${addr}${times}` + "\n" + shape)
     self
   }
 
@@ -684,13 +767,13 @@ type Context {
     }
     if (forget) {
       self.blocks = addrs.reduce(blocks) { acc, id => acc.without(id) }
-      print(`forgot ${addrs.join(", ")}` + "\n\n" + blockIndex)
+      print(`forgot ${addrs.join(", ")}` + "\n" + shape)
     } else {
       self.blocks = blocks.map { bid, b =>
         if (addrs.contains(bid)) { asDropped(b) } else { b }
       }
       print(`dropped ${addrs.join(", ")} — kept for the record, out of composition; ` +
-        "files you exported before still say active until you exportContext again" + "\n\n" + blockIndex)
+        "files you exported before still say active until you exportContext again" + "\n" + shape)
     }
     self
   }
@@ -864,8 +947,13 @@ type Context {
   formats and selection, so a copy never keeps a stale status nor loses a
   Block to a narrower export.
 
-  For a gist: export JSON alone into a path of its own, with a title naming
-  what it explains, then publish that directory. Open
+  For a gist: export JSON alone into a path of its own, then publish that
+  directory. Name the gist you are updating in gist: path then becomes a
+  copy of the gist's files, refreshed, so the export keeps the gist's title
+  (a title you pass still wins), viewer settings, Blocks from other
+  sessions and Q-number high-water mark; it warns when it overwrites the
+  gist's copy of a Block that differs from yours. A new gist needs a title
+  naming what it explains. Open
   https://vito.github.io/agents/context/v1/?gist=<id>
   (add &view=questions for the questions page, &view=history for every
   revision of the gist, with the changes between them and the git commands
@@ -927,7 +1015,17 @@ type Context {
     hosting with context.json and renderer assets beside it.
     """
     offlineHtml: Boolean! = false,
-  ): Changeset! {
+    """
+    The gist this export will update, by id or URL (any git URL works too):
+    path becomes a copy of the files the gist holds now, refreshed as an
+    earlier export there would be, so its title, viewer settings (unless
+    you pass repo or lead), Blocks from other sessions and Q-number
+    high-water mark carry over. path must be a directory of its own.
+    """
+    gist: String! = "",
+  ): Changeset! @cache(policy: FunctionCachePolicy.Never) {
+    # @cache(Never): with gist, this reads a remote that changes in place,
+    # as importContext does; a cached export would refresh a stale copy.
     if (blocks.isEmpty) {
       raise "the Context is empty — nothing to export"
     }
@@ -968,17 +1066,42 @@ type Context {
     let dest = path.trimRight("/")
     let into = if (dest == "") { "." } else { dest }
     let prefix = if (into == ".") { "" } else { into + "/" }
-    let base = source.directory("/")
+    let jsonPath = prefix + "context.json"
+    let workspace = source.directory("/")
+    # The gist being updated is what path holds: path is replaced by the
+    # gist's files before anything reads it, so the refresh below keeps
+    # what the gist has, as it does for an earlier export at path. The
+    # changes are measured from the workspace, so the whole copy is written
+    # and publishing the directory leaves the gist whole.
+    let spec = gist.trimSpace
+    let seeded = spec != ""
+    if (seeded and into == ".") {
+      raise "export a gist into a directory of its own: path is replaced by a copy of the gist"
+    }
+    let base = if (seeded) {
+      workspace.withoutDirectory(into).withDirectory(into, remoteDir(spec))
+    } else {
+      workspace
+    }
+    let priorLabel = if (seeded) { `gist ${spec} (context.json)` } else { jsonPath }
+    # The gist's Blocks this export rewrites from a different session copy:
+    # last writer wins, so say which, and how to keep theirs instead.
+    let overwritten = if (!seeded) { [] :: [String!]! } else {
+      let theirs = readBlocksDir(`gist ${spec}`, base.directory(into)).blocks rescue { e: Error => [] :: [Block!]! }
+      theirs.filter { old =>
+        let mine = blocks[old.address]
+        if (mine == null) { false } else { markdownOf(mine, []) != markdownOf(old, []) }
+      }.map { b => b.address }
+    }
 
     # What path already holds from earlier exports stays whole: whatever the
     # formats and selection, every Block it held is rewritten with its
     # current status, so a narrower or partial export never drops a Block
     # from the copy, nor leaves one stale for an import to bring back.
     let mdFiles = base.glob(prefix + "**/*.md")
-    let jsonPath = prefix + "context.json"
     let hasJson = base.glob(jsonPath).contains(jsonPath)
     let priorDoc = if (hasJson) {
-      parseJsonBlocks(jsonPath, base.file(jsonPath).contents)
+      parseJsonBlocks(priorLabel, base.file(jsonPath).contents)
     } else {
       {{blocks: [] :: [Block!]!, questions: 0}}
     }
@@ -1024,13 +1147,21 @@ type Context {
     }}
     # A markdown edit refreshes the JSON's blocks, not its presentation.
     # Preserve curation unless the caller explicitly requests JSON or HTML.
-    if (hasJson and !explicitViewer) {
+    # A gist refresh keeps it too, unless the caller passes its own: another
+    # session may have curated the gist's page.
+    if (hasJson and (!explicitViewer or seeded)) {
       if (settings != null) {
+        let keepRepo = !explicitViewer or repo == ""
+        let keepLead = !explicitViewer or lead.isEmpty
         viewer = {{
           version: 1,
           title: pageTitle,
-          repo: settings.repo ?? repo,
-          lead: (settings.lead ?? []).filter { id => (copy + foreign).any { b => b.address == id and isActive(b) } },
+          repo: if (keepRepo) { settings.repo ?? repo } else { repo },
+          lead: if (keepLead) {
+            (settings.lead ?? []).filter { id => (copy + foreign).any { b => b.address == id and isActive(b) } }
+          } else {
+            featured
+          },
           ownQuestions: viewer.ownQuestions,
         }}
       }
@@ -1087,7 +1218,8 @@ type Context {
         n != null and n <= sessionHigh and
           !blocks.values.any { b => b.address == old.address and b.number == n }
       })) {
-        raise "cannot refresh foreign blocks after question numbers changed — import the existing context first to reconcile citations"
+        let first = if (seeded) { `importContext(from: "${spec}", onConflict: KEEP)` } else { "import the existing context" }
+        raise `cannot refresh foreign blocks after question numbers changed — ${first} first to reconcile citations`
       }
       # A selective export can name a superseder it does not contain. Keep
       # these recorded pointers for foreign Blocks, whose full history this
@@ -1120,12 +1252,20 @@ type Context {
       notes += ["removing the other layout's file of " + moved.join(", ")]
     }
     if (kept > 0 and (writeJson or wantHtml)) {
-      notes += [`keeping ${toString(kept)} more block(s) already exported here in the copy`]
+      let where = if (seeded) { "the gist holds" } else { "already exported here" }
+      notes += [`keeping ${toString(kept)} more block(s) ${where} in the copy`]
+    }
+    if (seeded) {
+      notes += [`${into}/ is a copy of the gist's files, refreshed — publish it to the same gist`]
+    }
+    if (!overwritten.isEmpty) {
+      notes += ["warning: the gist's copy of " + overwritten.join(", ") +
+        " differs from yours and is overwritten — to keep the gist's, importContext(from: the gist, onConflict: REPLACE) and export again"]
     }
     let also = if (notes.isEmpty) { "" } else { " (" + notes.join("; ") + ")" }
     print(`exported ${toString(selected.length)} block(s) to ${into}/ as ${written.join(", ")}${also} — ` +
       "they are in your pending changes now; review and commit them, or publish them")
-    out.changes(from: base)
+    out.changes(from: workspace)
   }
 
   """
@@ -1142,6 +1282,15 @@ type Context {
   Block only a top-level context.json holds; markdown wins on a shared id.
   Files without front matter are skipped and named. A forgotten Block's
   file, if it was ever exported, comes back too: delete it.
+
+  With `at`, `from` is a path in another commit, named by address: how
+  Blocks travel between agents without a gist. Another agent — a staff
+  worker, say — exports the Blocks it wrote or changed (exportContext with
+  ids:) to a path of their own, never a context/ the repository commits,
+  and commits them alone; importContext(from: that path, at: its history's
+  address, e.g. dag://staff/members/head?staff-member=<name>) reads them,
+  with onConflict: REPLACE to take its versions of Blocks you both hold.
+  Leave that commit out when you harvest its code.
   """
   importContext(
     source: Workspace!,
@@ -1150,7 +1299,8 @@ type Context {
     URL, optionally with #<ref> and :<path>
     ("https://github.com/org/repo#main:context"); or a gist, by id or URL
     ("https://gist.github.com/<id>"), optionally at an older revision
-    ("https://gist.github.com/<id>#<revision>").
+    ("https://gist.github.com/<id>#<revision>"). With `at`, a path in that
+    commit.
     """
     from: String! = "context",
     """
@@ -1159,10 +1309,23 @@ type Context {
     REPLACE takes the imported one.
     """
     onConflict: ImportConflict! = ImportConflict.ERROR,
+    """
+    Read `from` in this commit instead of your workspace: any GitRef
+    address, such as another agent's committed history
+    (dag://staff/members/head?staff-member=<name>) or a git URL with a
+    #<ref> fragment.
+    """
+    at: GitRef = null,
   ): Context! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): a git URL or gist resolves live, and a gist is updated
     # in place, so a later identical import must read it as it is then.
-    let read = readFrom(source, from)
+    let commit = at
+    let read = if (commit == null) {
+      readFrom(source, from)
+    } else {
+      let path = from.trimSpace.trimPrefix("./").trimPrefix("/").trimRight("/")
+      readTree(commit.tree, if (path == ".") { "" } else { path }, `${commit.commit.truncate(12)}:${path}`)
+    }
     let incoming = read.blocks
     let ids = incoming.map { b => b.address }
     let dupes = ids.filter { id => ids.filter { x => x == id }.length > 1 }.uniq
@@ -1288,7 +1451,7 @@ type Context {
       notes += ["warning: more than one option recommended in " + torn.join(", ") + " — rewrite them recommending one"]
     }
     let detail = if (notes.isEmpty) { "" } else { " (" + notes.join("; ") + ")" }
-    print(`imported ${toString(taken.length)} block(s)${detail}` + "\n\n" + blockIndex)
+    print(`imported ${toString(taken.length)} block(s)${detail}` + "\n" + shape)
     self
   }
 
@@ -1502,7 +1665,9 @@ type Context {
     colleague would need, never the play-by-play that led to it. Ids are
     path-shaped addresses ("facts/engine-caches-by-id",
     "decisions/no-git-store"); writing an existing id replaces that Block,
-    so converging on one Block beats accumulating near-duplicates. Pin only
+    so converging on one Block beats accumulating near-duplicates; to
+    change a line, blockEdit replaces exact text in place. Writes confirm
+    in a line or two; blockIndex lists the whole set. Pin only
     compact cross-task orientation: current goals, constraints and pointers.
     Pin is not importance. Tag task-specific details and historical milestones
     for retrieval instead of carrying them in every recovery.
@@ -1545,9 +1710,10 @@ type Context {
     branch or pull request), not just "Context".
     View it at https://vito.github.io/agents/context/v1/?gist=<id> (append
     &view=questions for the questions page, &view=history for its
-    revisions); update that gist in place to keep its history. HTML is an
-    optional portable export; offlineHtml makes it self-contained for
-    file:// viewing.
+    revisions); update that gist in place to keep its history, exporting
+    with gist: <id> so the export keeps its title and the Blocks other
+    sessions put there. HTML is an optional portable export; offlineHtml
+    makes it self-contained for file:// viewing.
     The in-session set does NOT survive recomposition
     (install/reload), so export before those. importContext loads an
     export back: a committed context/, a git URL, or a gist.
@@ -1555,5 +1721,10 @@ type Context {
     If you have a delegation tool, pair them: farm noisy legwork out to a
     sub-agent, then blockWrite only the distilled answer. The exploration
     never enters your context; the truth it produced stays addressable.
+    A sub-agent's own Context comes back through git, not a gist: it
+    exports the Blocks it changed (exportContext with ids:) to a path of
+    their own (handoff/<name>, not context/) in a commit of their own, and
+    importContext(from: that path, at: its history's address) reads them;
+    leave that commit out when you harvest its code.
   """
 }
