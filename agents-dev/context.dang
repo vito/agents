@@ -391,6 +391,75 @@ let testContextExportRoundTrip(source: Workspace!): String! {
   "Context export/import round-trip checks passed."
 }
 
+# A git repository served over git://, standing in for a gist: its root
+# holds `dir`'s files, committed.
+let contextGitServer(dir: Directory!): {{server: Service!, url: String!}}! {
+  let fixture = container
+    .from("alpine:3.22")
+    .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+    .withDirectory("/repo", dir)
+    .withWorkdir("/repo")
+    .withExec(["sh", "-eu", "-c", """
+      git init -b main
+      git config user.name 'Context Test'
+      git config user.email context@example.com
+      export GIT_AUTHOR_DATE=2026-09-15T12:00:00Z
+      export GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
+      git add .
+      git commit -m published
+    """])
+  let server = contributorCheckoutServer(fixture)
+  {{server: server, url: server.endpoint(port: 9418, scheme: "git") + "/repo"}}
+}
+
+let gistExportJson(ctx: Context!, gist: String!, title: String = null): String! {
+  directory.withChanges(ctx.exportContext(source: scratch, path: "tmp/gist",
+    formats: [ContextExportFormat.JSON], title: title, gist: gist)).file("tmp/gist/context.json").contents
+}
+
+let testContextExportGist(source: Workspace!): String! {
+  # Another session published this gist: a titled page, one of its own
+  # Blocks, and a question that took Q-1.
+  let other = context
+    .blockWrite("notes/other", ContextBlockKind.NOTE, "from another session")
+    .blockWrite("questions/old", ContextBlockKind.QUESTION, "old?", priority: p2, summary: "Old?")
+  let published = contextGitServer(exportedDir(other, [ContextExportFormat.JSON], title: "Gist title"))
+  let empty = contextGitServer(directory.withNewFile("README.md", "no export yet\n"))
+  let url = published.url
+  let mine = context.blockWrite("notes/mine", ContextBlockKind.NOTE, "this session");
+  {
+    # Exporting for that gist refreshes its context.json: the title and the
+    # other session's Blocks and Q-number carry over, without a title. The
+    # session's Blocks come first, then the gist's own, in its order.
+    let doc: {{viewer: {{title: String!}}!, question_count: Int!, blocks: [{{id: String!}}!]!}}! =
+      JSON.decode(gistExportJson(mine, url))
+    assert { doc.viewer.title == "Gist title" }
+    assert { doc.blocks.map { b => b.id } == ["notes/mine", "questions/old", "notes/other"] }
+    assert { doc.question_count == 1 }
+    # A title passed still wins.
+    let retitled: {{viewer: {{title: String!}}!}}! = JSON.decode(gistExportJson(mine, url, title: "New title"))
+    assert { retitled.viewer.title == "New title" }
+    # A gist without a context.json yet is a fresh export: it needs a title.
+    let untitled = gistExportJson(mine, empty.url) rescue { e: Error => e.message }
+    assert { untitled.contains("name a title") }
+    let fresh: {{viewer: {{title: String!}}!, blocks: [{{id: String!}}!]!}}! = JSON.decode(gistExportJson(mine, empty.url, title: "Fresh"))
+    assert { fresh.viewer.title == "Fresh" and fresh.blocks.map { b => b.id } == ["notes/mine"] }
+    # The gist's context.json is JSON: other formats alone are refused.
+    let markdown = directory.withChanges(mine.exportContext(source: scratch, path: "tmp/gist", gist: url)).entries rescue { e: Error => [e.message] }
+    assert { (markdown[0] ?? "").contains("add JSON to formats") }
+    # importContext reads the same git:// URL.
+    assert { context.importContext(source: scratch, from: url).blockIndex.contains("notes/other") }
+    null
+  } rescue { e: Error => {
+    published.server.stop
+    empty.server.stop
+    raise e.message
+  }}
+  published.server.stop
+  empty.server.stop
+  "Context gist export checks passed."
+}
+
 # Selection narrows what is written; the formats and from: are validated.
 let testContextExportSelection(source: Workspace!): String! {
   let fixture = contextIoFixture

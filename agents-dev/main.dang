@@ -109,6 +109,12 @@ type AgentsDev {
     null
   }
 
+  """Check exportContext(gist:) refreshes the gist's context.json, keeping its title, other sessions' Blocks and Q-number high-water mark, against a git:// fixture."""
+  contextExportGist(source: Workspace!): Void @check {
+    print(testContextExportGist(source: source))
+    null
+  }
+
   """Check exportContext's ids/tags/kinds selection and its validation, and importContext's error for a missing path."""
   contextExportSelection(source: Workspace!): Void @check {
     print(testContextExportSelection(source: source))

@@ -947,8 +947,11 @@ type Context {
   formats and selection, so a copy never keeps a stale status nor loses a
   Block to a narrower export.
 
-  For a gist: export JSON alone into a path of its own, with a title naming
-  what it explains, then publish that directory. Open
+  For a gist: export JSON alone into a path of its own, then publish that
+  directory. Name the gist you are updating in gist: its context.json then
+  counts as already at path, so the export keeps the gist's title (a title
+  you pass still wins), its Blocks from other sessions and its Q-number
+  high-water mark. A new gist needs a title naming what it explains. Open
   https://vito.github.io/agents/context/v1/?gist=<id>
   (add &view=questions for the questions page, &view=history for every
   revision of the gist, with the changes between them and the git commands
@@ -1010,12 +1013,24 @@ type Context {
     hosting with context.json and renderer assets beside it.
     """
     offlineHtml: Boolean! = false,
-  ): Changeset! {
+    """
+    The gist this export will update, by id or URL (any git URL works too):
+    the context.json it holds now is refreshed as if it were already at
+    path, so its title, its Blocks from other sessions and its Q-number
+    high-water mark carry over. Requires JSON in formats.
+    """
+    gist: String! = "",
+  ): Changeset! @cache(policy: FunctionCachePolicy.Never) {
+    # @cache(Never): with gist, this reads a remote that changes in place,
+    # as importContext does; a cached export would refresh a stale copy.
     if (blocks.isEmpty) {
       raise "the Context is empty — nothing to export"
     }
     if (formats.isEmpty) {
       raise "name at least one format: MARKDOWN, JSON or HTML"
+    }
+    if (gist.trimSpace != "" and !formats.contains(ExportFormat.JSON)) {
+      raise "gist refreshes the gist's context.json — add JSON to formats"
     }
     let wantHtml = formats.contains(ExportFormat.HTML)
     if (!lead.isEmpty and !wantHtml and !formats.contains(ExportFormat.JSON)) {
@@ -1051,17 +1066,23 @@ type Context {
     let dest = path.trimRight("/")
     let into = if (dest == "") { "." } else { dest }
     let prefix = if (into == ".") { "" } else { into + "/" }
-    let base = source.directory("/")
+    let jsonPath = prefix + "context.json"
+    let workspace = source.directory("/")
+    # The gist being updated counts as what path holds: its context.json is
+    # laid over path's before anything reads it. The changes are still
+    # measured from the workspace, so the refreshed copy is always written.
+    let fromGist = if (gist.trimSpace == "") { null } else { remoteContextJson(gist.trimSpace) }
+    let base = if (fromGist == null) { workspace } else { workspace.withNewFile(jsonPath, fromGist) }
+    let priorLabel = if (fromGist == null) { jsonPath } else { `gist ${gist.trimSpace} (context.json)` }
 
     # What path already holds from earlier exports stays whole: whatever the
     # formats and selection, every Block it held is rewritten with its
     # current status, so a narrower or partial export never drops a Block
     # from the copy, nor leaves one stale for an import to bring back.
     let mdFiles = base.glob(prefix + "**/*.md")
-    let jsonPath = prefix + "context.json"
     let hasJson = base.glob(jsonPath).contains(jsonPath)
     let priorDoc = if (hasJson) {
-      parseJsonBlocks(jsonPath, base.file(jsonPath).contents)
+      parseJsonBlocks(priorLabel, base.file(jsonPath).contents)
     } else {
       {{blocks: [] :: [Block!]!, questions: 0}}
     }
@@ -1203,12 +1224,16 @@ type Context {
       notes += ["removing the other layout's file of " + moved.join(", ")]
     }
     if (kept > 0 and (writeJson or wantHtml)) {
-      notes += [`keeping ${toString(kept)} more block(s) already exported here in the copy`]
+      let where = if (fromGist == null) { "already exported here" } else { "the gist holds" }
+      notes += [`keeping ${toString(kept)} more block(s) ${where} in the copy`]
+    }
+    if (gist.trimSpace != "") {
+      notes += [if (fromGist == null) { "the gist holds no context.json yet" } else { "refreshing the gist's context.json" }]
     }
     let also = if (notes.isEmpty) { "" } else { " (" + notes.join("; ") + ")" }
     print(`exported ${toString(selected.length)} block(s) to ${into}/ as ${written.join(", ")}${also} — ` +
       "they are in your pending changes now; review and commit them, or publish them")
-    out.changes(from: base)
+    out.changes(from: workspace)
   }
 
   """
@@ -1630,9 +1655,10 @@ type Context {
     branch or pull request), not just "Context".
     View it at https://vito.github.io/agents/context/v1/?gist=<id> (append
     &view=questions for the questions page, &view=history for its
-    revisions); update that gist in place to keep its history. HTML is an
-    optional portable export; offlineHtml makes it self-contained for
-    file:// viewing.
+    revisions); update that gist in place to keep its history, exporting
+    with gist: <id> so the export keeps its title and the Blocks other
+    sessions put there. HTML is an optional portable export; offlineHtml
+    makes it self-contained for file:// viewing.
     The in-session set does NOT survive recomposition
     (install/reload), so export before those. importContext loads an
     export back: a committed context/, a git URL, or a gist.

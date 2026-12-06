@@ -241,6 +241,59 @@ let readBlocksDir(origin: String!, dir: Directory!): {{blocks: [Block!]!, skippe
 # A gist's id: hex, as in https://gist.github.com/<id>.
 let gistIdShape: Regexp! = `^[0-9a-f]{20,}$`
 
+# A gist named by id or URL (https://gist.github.com/[<owner>/]<id>[.git])
+# as its git URL, keeping a #<ref>[:<path>] fragment; null for anything else.
+let gistUrl(spec: String!): String {
+  if (spec.containsMatch(gistIdShape)) {
+    return `https://gist.github.com/${spec}.git`
+  }
+  if (!spec.hasPrefix("https://gist.github.com/")) {
+    return null
+  }
+  let parts = spec.split("#", limit: 2)
+  let tail = (parts[0] ?? "").trimRight("/").trimSuffix(".git").split("/")
+  let id = tail[tail.length - 1] ?? ""
+  # A #file-<name> anchor (GitHub's link to one file of the gist) is not a
+  # ref; any other fragment is #<ref>[:<path>] as for a git URL.
+  let anchor = parts[1] ?? ""
+  let frag = if (parts.length > 1 and !anchor.hasPrefix("file-")) { "#" + anchor } else { "" }
+  `https://gist.github.com/${id}.git${frag}`
+}
+
+let isRemote(target: String!): Boolean! {
+  target.hasPrefix("https://") or target.hasPrefix("http://") or
+    target.hasPrefix("ssh://") or target.hasPrefix("git@") or target.hasPrefix("git://")
+}
+
+# The tree a remote git URL names, url[#<ref>[:<path>]] — its default branch
+# without a ref — with the path within it and a label for messages.
+let remoteTree(target: String!): {{tree: Directory!, sub: String!, origin: String!}}! {
+  let parts = target.split("#", limit: 2)
+  let url = parts[0] ?? ""
+  let frag = parts[1] ?? ""
+  let refAndPath = frag.split(":", limit: 2)
+  let ref = refAndPath[0] ?? ""
+  let sub = (refAndPath[1] ?? "").trimPrefix("/").trimRight("/")
+  let tree = if (ref == "") { git(url).head(noLock: true).tree } else { git(url).ref(ref, noLock: true).tree }
+  {{tree: tree, sub: sub, origin: if (sub == "") { url } else { url + ":" + sub }}}
+}
+
+# The context.json a gist (or any git URL) holds now, for exportContext to
+# refresh as if it were already at the export's path; null when it holds
+# none (a new gist, or one exported as markdown).
+let remoteContextJson(spec: String!): String {
+  let target = gistUrl(spec) ?? spec
+  if (!isRemote(target)) {
+    raise `gist "${spec}" is neither a gist id, a gist URL nor a git URL`
+  }
+  let at = remoteTree(target)
+  let path = if (at.sub == "") { "context.json" } else if (at.sub.hasSuffix(".json")) { at.sub } else { at.sub + "/context.json" }
+  if (!at.tree.glob(path).contains(path)) {
+    return null
+  }
+  at.tree.file(path).contents
+}
+
 # Read the Blocks importContext's `from` names:
 #   * a gist id, or a gist URL (https://gist.github.com/[<owner>/]<id>[.git])
 #     — its git repository, at its default branch;
@@ -254,38 +307,18 @@ let readFrom(source: Workspace!, from: String!): {{blocks: [Block!]!, skipped: [
   if (spec == "") {
     raise "name where to import from: a workspace path, a git URL, or a gist"
   }
-  let gist = if (spec.containsMatch(gistIdShape)) {
-    spec
-  } else if (spec.hasPrefix("https://gist.github.com/")) {
-    let parts = spec.split("#", limit: 2)
-    let tail = (parts[0] ?? "").trimRight("/").trimSuffix(".git").split("/")
-    let id = tail[tail.length - 1] ?? ""
-    # A #file-<name> anchor (GitHub's link to one file of the gist) is not a
-    # ref; any other fragment is #<ref>[:<path>] as for a git URL.
-    let anchor = parts[1] ?? ""
-    let frag = if (parts.length > 1 and !anchor.hasPrefix("file-")) { "#" + anchor } else { "" }
-    `https://gist.github.com/${id}.git${frag}`
-  } else {
-    null
-  }
-  let target = if (gist == null) { spec } else if (gist.containsMatch(gistIdShape)) { `https://gist.github.com/${gist}.git` } else { gist }
-  let remote = target.hasPrefix("https://") or target.hasPrefix("http://") or
-    target.hasPrefix("ssh://") or target.hasPrefix("git@")
-  if (!remote) {
+  let target = gistUrl(spec) ?? spec
+  if (!isRemote(target)) {
     if (target.hasSuffix(".json")) {
       let doc = parseJsonBlocks(target, source.file(target).contents)
       return {{blocks: doc.blocks, skipped: [] :: [String!]!, questions: doc.questions}}
     }
     return readBlocksDir(target.trimRight("/"), source.directory(target))
   }
-  let parts = target.split("#", limit: 2)
-  let url = parts[0] ?? ""
-  let frag = parts[1] ?? ""
-  let refAndPath = frag.split(":", limit: 2)
-  let ref = refAndPath[0] ?? ""
-  let sub = (refAndPath[1] ?? "").trimPrefix("/").trimRight("/")
-  let tree = if (ref == "") { git(url).head(noLock: true).tree } else { git(url).ref(ref, noLock: true).tree }
-  let origin = if (sub == "") { url } else { url + ":" + sub }
+  let at = remoteTree(target)
+  let tree = at.tree
+  let sub = at.sub
+  let origin = at.origin
   if (sub.hasSuffix(".json")) {
     let doc = parseJsonBlocks(origin, tree.file(sub).contents)
     return {{blocks: doc.blocks, skipped: [] :: [String!]!, questions: doc.questions}}
