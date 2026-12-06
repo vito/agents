@@ -1027,10 +1027,53 @@ let testContextPin: String! {
   "Context metadata-only pin checks passed."
 }
 
-# The agent sees eight tools: curate, query, move.
+let testContextEdit: String! {
+  let ctx = context
+    .blockWrite("facts/prior", ContextBlockKind.FACT, "prior")
+    .blockWrite("questions/q", ContextBlockKind.QUESTION, "line one\nline two\nline two", tags: ["t"],
+      pin: true, supersedes: ["facts/prior"], priority: p2, blocks: "release", summary: "Question?",
+      options: ["yes", "no"], recommended: "A")
+    .blockWrite("notes/drop", ContextBlockKind.NOTE, "keep this text", pin: true)
+    .blockDrop(["notes/drop"])
+  # Only the payload changes: exact exported JSON equality after the same
+  # replacement proves kind, tags, pin, links, status, the Q-number and
+  # question fields all survive.
+  let edited = ctx.blockEdit("Q-1", "line one", "line 1")
+  assert { jsonOf(edited).contents == jsonOf(ctx).contents.replace("line one", "line 1") }
+  # The listing is unchanged (the headline's pin cost follows the text).
+  assert { edited.blockIndex.split("\n", limit: 2)[1] == ctx.blockIndex.split("\n", limit: 2)[1] }
+  # oldText spans lines and matches exactly.
+  assert { ctx.blockEdit("questions/q", "one\nline", "one\nLINE").compose(ids: ["Q-1"]).contains("line one\nLINE two\nline two") }
+  # A repeated match needs more context, or replaceAll.
+  let twice = ctx.blockEdit("Q-1", "line two", "2").blockIndex rescue { e: Error => e.message }
+  assert { twice.contains("2 times") and twice.contains("replaceAll") }
+  let all = ctx.blockEdit("Q-1", "line two", "line 2", replaceAll: true)
+  assert { all.compose(ids: ["Q-1"], maxChars: 0).contains("line one\nline 2\nline 2") }
+  # Deleting part of the text is an empty newText.
+  assert { ctx.blockEdit("Q-1", "\nline two", "", replaceAll: true).compose(ids: ["Q-1"], maxChars: 0).contains("TL;DR: Question?\n\nline one\n\nOptions:") }
+  # An edit keeps a dropped Block dropped: it is not a revival.
+  let fixed = ctx.blockEdit("notes/drop", "keep", "kept")
+  let doc = fixed.compose(ids: ["notes/drop"])
+  assert { doc.contains("kept this text") and doc.contains("(dropped") }
+  assert { fixed.orient.contains("1 of 1 active pin(s)") }
+  # Validation: nothing changes on a refused edit.
+  [
+    {{id: "missing", old: "x", want: "no block"}},
+    {{id: "Q-9", old: "x", want: "no question Q-9"}},
+    {{id: "Q-1", old: "", want: "oldText is empty"}},
+    {{id: "Q-1", old: "absent", want: "does not occur"}},
+    {{id: "facts/prior", old: "prior", want: "without a text payload"}},
+  ].each { c =>
+    let msg = ctx.blockEdit(c.id, c.old, "").blockIndex rescue { e: Error => e.message }
+    assert(message: c.want) { msg.contains(c.want) }
+  }
+  "Context edit checks passed."
+}
+
+# The agent sees nine tools: curate, query, move.
 let testContextTools: String! {
   let tools = context.agent(llm).tools
-  ["blockWrite", "blockPin", "blockDrop", "blockIndex", "orient", "compose", "exportContext", "importContext"].each { t =>
+  ["blockWrite", "blockEdit", "blockPin", "blockDrop", "blockIndex", "orient", "compose", "exportContext", "importContext"].each { t =>
     assert(message: t) { tools.contains(t) }
   }
   ["blockRead", "blockPrune", "promote", "importBlocks", "exportJson", "exportMarkdown", "exportHtml", "exportGist"].each { t =>

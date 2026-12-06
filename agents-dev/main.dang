@@ -91,7 +91,13 @@ type AgentsDev {
     null
   }
 
-  """Check the context agent sees its eight tools."""
+  """Check blockEdit's exact-match replacement changes only the payload, keeps status, and refuses ambiguous, missing or emptying edits."""
+  contextEdit: Void @check {
+    print(testContextEdit)
+    null
+  }
+
+  """Check the context agent sees its nine tools."""
   contextTools: Void @check {
     print(testContextTools)
     null

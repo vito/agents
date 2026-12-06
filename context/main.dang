@@ -35,11 +35,11 @@
 # resolve() is not here either, because it is composition: hand the noisy
 # legwork to a staff worker, then blockWrite only the distilled answer.
 #
-# The tools follow a Context's lifecycle: curate (blockWrite, blockPin,
-# blockDrop), query (orient, blockIndex, compose), and move — exportContext
-# writes markdown, JSON or a self-contained HTML page (io.dang, html.dang)
-# into the pending changes, and importContext reads them back from the
-# workspace, a git URL or a gist. Transport is the caller's: nothing here
+# The tools follow a Context's lifecycle: curate (blockWrite, blockEdit,
+# blockPin, blockDrop), query (orient, blockIndex, compose), and move —
+# exportContext writes markdown, JSON or a self-contained HTML page (io.dang,
+# html.dang) into the pending changes, and importContext reads them back from
+# the workspace, a git URL or a gist. Transport is the caller's: nothing here
 # knows GitHub; publish a gist from the exports with whatever tools you have.
 #
 # Caveats:
@@ -258,6 +258,25 @@ let withPin(b: Block!, pin: Boolean!): Block! {
     text: b.text,
     tags: b.tags,
     pin: pin,
+    superseded: b.superseded,
+    supersedes: b.supersedes,
+    number: b.number,
+    dropped: b.dropped,
+    priority: b.priority,
+    blocks: b.blocks,
+    summary: b.summary,
+    options: b.options,
+  )
+}
+
+# An edit changes only the payload: status, links and question fields stay.
+let withText(b: Block!, text: String!): Block! {
+  Block(
+    address: b.address,
+    kind: b.kind,
+    text: text,
+    tags: b.tags,
+    pin: b.pin,
     superseded: b.superseded,
     supersedes: b.supersedes,
     number: b.number,
@@ -659,6 +678,51 @@ type Context {
     }
     let verb = if (pin) { "pinned" } else { "unpinned" }
     print(`${verb} ${addrs.join(", ")}` + "\n" + shape)
+    self
+  }
+
+  """
+  Edit part of a Block's text by exact-match replacement, like editing a
+  file: oldText must occur exactly once in the payload (or pass replaceAll)
+  and is replaced by newText. Everything else stays as it is — kind, tags,
+  pin, status, links, Q-number and question fields — so fixing a line does
+  not mean rewriting the Block. compose(ids: [...], maxChars: 0) shows the
+  text to match: everything under the header except a question's "TL;DR:"
+  line and "Options:" list, its summary and options, which blockWrite
+  rewrites.
+  """
+  blockEdit(
+    """The Block's id (or Q-number)."""
+    id: String!,
+    """
+    The exact text to replace, whitespace and line breaks included. Include
+    enough surrounding text to make it unique.
+    """
+    oldText: String!,
+    """The replacement; empty deletes oldText."""
+    newText: String!,
+    """Replace every occurrence instead of requiring exactly one."""
+    replaceAll: Boolean! = false,
+  ): Context! {
+    let b = mustGet(id)
+    let addr = b.address
+    if (oldText == "") {
+      raise "oldText is empty — name the exact text to replace (blockWrite rewrites a whole Block)"
+    }
+    let count = b.text.split(oldText).length - 1
+    if (count == 0) {
+      raise `oldText does not occur in the text of "${addr}" — compose(ids: ["${addr}"], maxChars: 0) shows it as it is`
+    }
+    if (count > 1 and !replaceAll) {
+      raise `oldText occurs ${toString(count)} times in "${addr}" — include more surrounding text to make it unique, or pass replaceAll: true`
+    }
+    let text = b.text.replace(oldText, newText, count: if (replaceAll) { -1 } else { 1 })
+    if (text.trimSpace == "") {
+      raise `the edit would leave "${addr}" without a text payload — blockDrop it instead`
+    }
+    self.blocks = blocks.with(addr, withText(b, text))
+    let times = if (count == 1) { "" } else { ` (${toString(count)} occurrences)` }
+    print(`edited ${addr}${times}` + "\n" + shape)
     self
   }
 
@@ -1521,8 +1585,9 @@ type Context {
     colleague would need, never the play-by-play that led to it. Ids are
     path-shaped addresses ("facts/engine-caches-by-id",
     "decisions/no-git-store"); writing an existing id replaces that Block,
-    so converging on one Block beats accumulating near-duplicates. Writes
-    confirm in a line or two; blockIndex lists the whole set. Pin only
+    so converging on one Block beats accumulating near-duplicates; to
+    change a line, blockEdit replaces exact text in place. Writes confirm
+    in a line or two; blockIndex lists the whole set. Pin only
     compact cross-task orientation: current goals, constraints and pointers.
     Pin is not importance. Tag task-specific details and historical milestones
     for retrieval instead of carrying them in every recovery.
