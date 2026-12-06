@@ -2,8 +2,8 @@ name = "codex"
 engineVersion = "v1.0.0-0"
 
 [runtime]
-  source = "dang"
+source = "dang"
 
 [[dependencies]]
-  name = "wolfi"
-  source = "github.com/dagger/dagger/modules/wolfi@f2aefc20cf41b5ed7922df7244e0f10ddc6031f7"
+name = "wolfi"
+source = "github.com/dagger/dagger/modules/wolfi@f2aefc20cf41b5ed7922df7244e0f10ddc6031f7"
