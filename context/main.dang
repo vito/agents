@@ -22,8 +22,10 @@
 #     Full reads are explicit, not automatic context injection.
 #   * The reflex. The @agent system prompt (which survives compaction along
 #     with the tools) teaches the discipline — write on resolution, drop on
-#     irrelevance, compose on doubt — and every mutation prints the updated
-#     index, so the tail of the transcript always carries the set's shape.
+#     irrelevance, compose on doubt — and every mutation prints a short
+#     confirmation under the index's headline (counts and pin cost), so the
+#     tail of the transcript carries the set's shape without a listing that
+#     grows with it; blockIndex lists every Block.
 #
 # Scope: the SESSION half of the Context/Blocks design
 # (https://gist.github.com/vito/6c12ba8aff1e3576f9ce2b9d446540f0). The
@@ -573,10 +575,19 @@ type Context {
         summary: brief,
         options: offered,
       ))
-    let short = if (number == null) { "" } else { ` (Q-${toString(number)})` }
+    # A short confirmation, not the whole index: with hundreds of Blocks the
+    # listing buried the one line that mattered (a new question's number).
+    let how = if (prior == null) {
+      "new"
+    } else if (isActive(prior)) {
+      "replaced"
+    } else {
+      "revived"
+    }
+    let short = if (number == null) { ` (${how})` } else { ` (Q-${toString(number)}, ${how})` }
     let note = if (targets.isEmpty) { "" } else { `, superseding ${targets.join(", ")}` }
     let warned = if (warnings.isEmpty) { "" } else { "\n" + warnings.join("\n") }
-    print(`wrote ${addr}${short}${note}${warned}` + "\n\n" + blockIndex)
+    print(`wrote ${addr}${short}${note}${warned}` + "\n" + shape)
     self
   }
 
@@ -591,6 +602,15 @@ type Context {
     if (blocks.isEmpty) {
       return "The Context is empty — no Blocks yet. blockWrite records the first."
     }
+    shape + "\n" + ordered.map { b => "  " + indexLine(b) }.join("\n")
+  }
+
+  # blockIndex's headline: counts, the active pins' rendered cost, and the
+  # warning to curate them when they exceed the orientation budget. Every
+  # mutation prints it under its confirmation, so the tail of the transcript
+  # carries the set's shape without the per-Block listing, which grows with
+  # the set; blockIndex lists every Block.
+  let shape: String! {
     let all = ordered
     let active = all.filter { b => isActive(b) }
     let pinned = active.filter { b => b.pin }
@@ -615,8 +635,7 @@ type Context {
     let warning = if (pinChars > 12000) {
       "\nwarning: active pins exceed the 12000-character orientation budget (which also includes metadata); curate with blockPin(ids: [...], pin: false), not deletion."
     } else { "" }
-    headline + `; active pin rendered cost: ${toString(pinChars)} character(s)` + warning +
-      "\n" + all.map { b => "  " + indexLine(b) }.join("\n")
+    headline + `; active pin rendered cost: ${toString(pinChars)} character(s)` + warning
   }
 
   """
@@ -639,7 +658,7 @@ type Context {
       if (addrs.contains(id)) { withPin(b, pin) } else { b }
     }
     let verb = if (pin) { "pinned" } else { "unpinned" }
-    print(`${verb} ${addrs.join(", ")}` + "\n\n" + blockIndex)
+    print(`${verb} ${addrs.join(", ")}` + "\n" + shape)
     self
   }
 
@@ -684,13 +703,13 @@ type Context {
     }
     if (forget) {
       self.blocks = addrs.reduce(blocks) { acc, id => acc.without(id) }
-      print(`forgot ${addrs.join(", ")}` + "\n\n" + blockIndex)
+      print(`forgot ${addrs.join(", ")}` + "\n" + shape)
     } else {
       self.blocks = blocks.map { bid, b =>
         if (addrs.contains(bid)) { asDropped(b) } else { b }
       }
       print(`dropped ${addrs.join(", ")} — kept for the record, out of composition; ` +
-        "files you exported before still say active until you exportContext again" + "\n\n" + blockIndex)
+        "files you exported before still say active until you exportContext again" + "\n" + shape)
     }
     self
   }
@@ -1288,7 +1307,7 @@ type Context {
       notes += ["warning: more than one option recommended in " + torn.join(", ") + " — rewrite them recommending one"]
     }
     let detail = if (notes.isEmpty) { "" } else { " (" + notes.join("; ") + ")" }
-    print(`imported ${toString(taken.length)} block(s)${detail}` + "\n\n" + blockIndex)
+    print(`imported ${toString(taken.length)} block(s)${detail}` + "\n" + shape)
     self
   }
 
@@ -1502,7 +1521,8 @@ type Context {
     colleague would need, never the play-by-play that led to it. Ids are
     path-shaped addresses ("facts/engine-caches-by-id",
     "decisions/no-git-store"); writing an existing id replaces that Block,
-    so converging on one Block beats accumulating near-duplicates. Pin only
+    so converging on one Block beats accumulating near-duplicates. Writes
+    confirm in a line or two; blockIndex lists the whole set. Pin only
     compact cross-task orientation: current goals, constraints and pointers.
     Pin is not importance. Tag task-specific details and historical milestones
     for retrieval instead of carrying them in every recovery.
