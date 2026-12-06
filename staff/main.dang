@@ -163,6 +163,10 @@ type Staff {
   until you harvest it, and reaches neither you nor any other worker. So
   hand it the change itself, not read-only investigation it has to write
   back to you in prose.
+
+  Within a session, the same spawn from the same roster — same name, task,
+  model and workspace — returns the worker it first hired rather than
+  hiring another.
   """
   spawn(
     chief: Agent!,
@@ -184,9 +188,15 @@ type Staff {
     default model, unless an inherited entry picks one.
     """
     model: String = null,
-  ): Dagger.Staff! @cache(policy: FunctionCachePolicy.Never) {
-    # @cache(Never): composes, starts, and messages a real agent runtime —
-    # side effects that must actually run, never replay from cache.
+  ): Dagger.Staff! @cache(policy: FunctionCachePolicy.PerSession) {
+    # @cache(PerSession), not Never: within a session, the same spawn — same
+    # roster, chief, workspace, name, task and model — denotes the same
+    # worker. A client holding the result lazily (Dang does) re-sends the
+    # whole chain for every selection off it, so a Never spawn ran again per
+    # read, minting a duplicate worker each time (LLM.spawn mints a new
+    # instance per evaluation) that no roster held. Caching per session turns
+    # those re-evaluations into the first call's result; a different roster
+    # or argument still spawns, and the roster refuses a repeated name.
     if (name == "chief") {
       raise `staff member name "chief" is reserved for the chief in worker rosters`
     }

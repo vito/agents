@@ -205,6 +205,12 @@ type AgentsDev {
     null
   }
 
+  """Check re-evaluating a spawn, alone or chained, reuses its worker instead of minting another, without model calls."""
+  staffSpawnOnce(source: Workspace!): Void @check {
+    print(testStaffSpawnOnce(source: source))
+    null
+  }
+
   """Check a worker's live roster sees later hires, resolves addresses, and reaches the escape hatches, all derived from `me`."""
   staffPeers(source: Workspace!): Void @check {
     print(testStaffPeers(source: source))

@@ -137,6 +137,52 @@ let testStaffMembers(source: Workspace!): String! {
   "Staff members collection checks passed."
 }
 
+# No model is called: every conversation names a "recording-" model, which
+# the engine routes to a canned replay instead of a provider, and this one is
+# not valid base64 — so a loop that starts (spawn's task, the chief woken by
+# its event) fails routing, without a request leaving the engine.
+let noModel: String! = "recording-no-model-calls"
+
+# Stop agents by handle: re-selecting through a spawn chain would spawn again
+# if spawn ever re-ran.
+let stopHandles(handles: [String!]!): Void {
+  handles.each { h => llm.agent(handle: h, name: "cleanup").stop(kill: true) }
+  null
+}
+
+let testStaffSpawnOnce(source: Workspace!): String! {
+  let chief = llm.withWorkspace(source).withModel(noModel).spawn(
+    name: "spawn-once-chief",
+    expertise: expertiseAt(source, "dag://staff/agent"),
+  )
+  # A Dang value holds spawn's result lazily: each selection below re-sends
+  # the whole chain, spawn included — as DangEval's `staff = staff.spawn(...)`
+  # followed by a read did, minting a worker per read that no roster held.
+  let hired = staff.spawn(chief: chief, source: source, name: "once", task: "unused", model: noModel)
+  let first = hired.memberAgent(name: "once").handle
+  let second = hired.memberAgent(name: "once").handle
+  let again = staff.spawn(chief: chief, source: source, name: "once", task: "unused", model: noModel)
+    .memberAgent(name: "once").handle
+  # Chained spawns re-evaluate their receiver's spawn too.
+  let pair = hired.spawn(chief: chief, source: source, name: "twice", task: "unused", model: noModel)
+  let pairFirst = pair.memberAgent(name: "once").handle
+  let pairSecond = pair.memberAgent(name: "twice").handle
+  let pairAgain = pair.memberAgent(name: "twice").handle
+  # Another name is another worker.
+  let other = staff.spawn(chief: chief, source: source, name: "other", task: "unused", model: noModel)
+    .memberAgent(name: "other").handle
+  # The roster still refuses a repeated name.
+  let repeated = hired.spawn(chief: chief, source: source, name: "once", task: "unused", model: noModel)
+    .status rescue { e: Error => e.message }
+  stopHandles([first, second, again, pairFirst, pairSecond, pairAgain, other, chief.handle].uniq)
+  assert("re-reading a spawn's result reuses its worker") { first == second }
+  assert("an identical spawn in the same session reuses its worker") { first == again }
+  assert("a chained spawn reuses its receiver's worker") { pairFirst == first and pairSecond == pairAgain }
+  assert("another name spawns another worker") { other != first and pairSecond != first }
+  assert { repeated.contains("already exists") }
+  "Staff spawn-once checks passed."
+}
+
 let testStaffPeers(source: Workspace!): String! {
   let base = source.git.head.asWorkspace
   let root = "staff-peers-check-" + Random.string
