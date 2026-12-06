@@ -948,10 +948,12 @@ type Context {
   Block to a narrower export.
 
   For a gist: export JSON alone into a path of its own, then publish that
-  directory. Name the gist you are updating in gist: its context.json then
-  counts as already at path, so the export keeps the gist's title (a title
-  you pass still wins), its Blocks from other sessions and its Q-number
-  high-water mark. A new gist needs a title naming what it explains. Open
+  directory. Name the gist you are updating in gist: path then becomes a
+  copy of the gist's files, refreshed, so the export keeps the gist's title
+  (a title you pass still wins), viewer settings, Blocks from other
+  sessions and Q-number high-water mark; it warns when it overwrites the
+  gist's copy of a Block that differs from yours. A new gist needs a title
+  naming what it explains. Open
   https://vito.github.io/agents/context/v1/?gist=<id>
   (add &view=questions for the questions page, &view=history for every
   revision of the gist, with the changes between them and the git commands
@@ -1015,9 +1017,10 @@ type Context {
     offlineHtml: Boolean! = false,
     """
     The gist this export will update, by id or URL (any git URL works too):
-    the context.json it holds now is refreshed as if it were already at
-    path, so its title, its Blocks from other sessions and its Q-number
-    high-water mark carry over. Requires JSON in formats.
+    path becomes a copy of the files the gist holds now, refreshed as an
+    earlier export there would be, so its title, viewer settings (unless
+    you pass repo or lead), Blocks from other sessions and Q-number
+    high-water mark carry over. path must be a directory of its own.
     """
     gist: String! = "",
   ): Changeset! @cache(policy: FunctionCachePolicy.Never) {
@@ -1028,9 +1031,6 @@ type Context {
     }
     if (formats.isEmpty) {
       raise "name at least one format: MARKDOWN, JSON or HTML"
-    }
-    if (gist.trimSpace != "" and !formats.contains(ExportFormat.JSON)) {
-      raise "gist refreshes the gist's context.json — add JSON to formats"
     }
     let wantHtml = formats.contains(ExportFormat.HTML)
     if (!lead.isEmpty and !wantHtml and !formats.contains(ExportFormat.JSON)) {
@@ -1068,12 +1068,31 @@ type Context {
     let prefix = if (into == ".") { "" } else { into + "/" }
     let jsonPath = prefix + "context.json"
     let workspace = source.directory("/")
-    # The gist being updated counts as what path holds: its context.json is
-    # laid over path's before anything reads it. The changes are still
-    # measured from the workspace, so the refreshed copy is always written.
-    let fromGist = if (gist.trimSpace == "") { null } else { remoteContextJson(gist.trimSpace) }
-    let base = if (fromGist == null) { workspace } else { workspace.withNewFile(jsonPath, fromGist) }
-    let priorLabel = if (fromGist == null) { jsonPath } else { `gist ${gist.trimSpace} (context.json)` }
+    # The gist being updated is what path holds: path is replaced by the
+    # gist's files before anything reads it, so the refresh below keeps
+    # what the gist has, as it does for an earlier export at path. The
+    # changes are measured from the workspace, so the whole copy is written
+    # and publishing the directory leaves the gist whole.
+    let spec = gist.trimSpace
+    let seeded = spec != ""
+    if (seeded and into == ".") {
+      raise "export a gist into a directory of its own: path is replaced by a copy of the gist"
+    }
+    let base = if (seeded) {
+      workspace.withoutDirectory(into).withDirectory(into, remoteDir(spec))
+    } else {
+      workspace
+    }
+    let priorLabel = if (seeded) { `gist ${spec} (context.json)` } else { jsonPath }
+    # The gist's Blocks this export rewrites from a different session copy:
+    # last writer wins, so say which, and how to keep theirs instead.
+    let overwritten = if (!seeded) { [] :: [String!]! } else {
+      let theirs = readBlocksDir(`gist ${spec}`, base.directory(into)).blocks rescue { e: Error => [] :: [Block!]! }
+      theirs.filter { old =>
+        let mine = blocks[old.address]
+        if (mine == null) { false } else { markdownOf(mine, []) != markdownOf(old, []) }
+      }.map { b => b.address }
+    }
 
     # What path already holds from earlier exports stays whole: whatever the
     # formats and selection, every Block it held is rewritten with its
@@ -1128,13 +1147,21 @@ type Context {
     }}
     # A markdown edit refreshes the JSON's blocks, not its presentation.
     # Preserve curation unless the caller explicitly requests JSON or HTML.
-    if (hasJson and !explicitViewer) {
+    # A gist refresh keeps it too, unless the caller passes its own: another
+    # session may have curated the gist's page.
+    if (hasJson and (!explicitViewer or seeded)) {
       if (settings != null) {
+        let keepRepo = !explicitViewer or repo == ""
+        let keepLead = !explicitViewer or lead.isEmpty
         viewer = {{
           version: 1,
           title: pageTitle,
-          repo: settings.repo ?? repo,
-          lead: (settings.lead ?? []).filter { id => (copy + foreign).any { b => b.address == id and isActive(b) } },
+          repo: if (keepRepo) { settings.repo ?? repo } else { repo },
+          lead: if (keepLead) {
+            (settings.lead ?? []).filter { id => (copy + foreign).any { b => b.address == id and isActive(b) } }
+          } else {
+            featured
+          },
           ownQuestions: viewer.ownQuestions,
         }}
       }
@@ -1191,7 +1218,8 @@ type Context {
         n != null and n <= sessionHigh and
           !blocks.values.any { b => b.address == old.address and b.number == n }
       })) {
-        raise "cannot refresh foreign blocks after question numbers changed — import the existing context first to reconcile citations"
+        let first = if (seeded) { `importContext(from: "${spec}", onConflict: KEEP)` } else { "import the existing context" }
+        raise `cannot refresh foreign blocks after question numbers changed — ${first} first to reconcile citations`
       }
       # A selective export can name a superseder it does not contain. Keep
       # these recorded pointers for foreign Blocks, whose full history this
@@ -1224,11 +1252,15 @@ type Context {
       notes += ["removing the other layout's file of " + moved.join(", ")]
     }
     if (kept > 0 and (writeJson or wantHtml)) {
-      let where = if (fromGist == null) { "already exported here" } else { "the gist holds" }
+      let where = if (seeded) { "the gist holds" } else { "already exported here" }
       notes += [`keeping ${toString(kept)} more block(s) ${where} in the copy`]
     }
-    if (gist.trimSpace != "") {
-      notes += [if (fromGist == null) { "the gist holds no context.json yet" } else { "refreshing the gist's context.json" }]
+    if (seeded) {
+      notes += [`${into}/ is a copy of the gist's files, refreshed — publish it to the same gist`]
+    }
+    if (!overwritten.isEmpty) {
+      notes += ["warning: the gist's copy of " + overwritten.join(", ") +
+        " differs from yours and is overwritten — to keep the gist's, importContext(from: the gist, onConflict: REPLACE) and export again"]
     }
     let also = if (notes.isEmpty) { "" } else { " (" + notes.join("; ") + ")" }
     print(`exported ${toString(selected.length)} block(s) to ${into}/ as ${written.join(", ")}${also} — ` +
@@ -1254,9 +1286,11 @@ type Context {
   With `at`, `from` is a path in another commit, named by address: how
   Blocks travel between agents without a gist. Another agent — a staff
   worker, say — exports the Blocks it wrote or changed (exportContext with
-  ids:) and commits them; importContext(at: its history's address, e.g.
-  dag://staff/members/head?staff-member=<name>) reads them back, with
-  onConflict: REPLACE to take its versions of Blocks you both hold.
+  ids:) to a path of their own, never a context/ the repository commits,
+  and commits them alone; importContext(from: that path, at: its history's
+  address, e.g. dag://staff/members/head?staff-member=<name>) reads them,
+  with onConflict: REPLACE to take its versions of Blocks you both hold.
+  Leave that commit out when you harvest its code.
   """
   importContext(
     source: Workspace!,
@@ -1688,7 +1722,9 @@ type Context {
     sub-agent, then blockWrite only the distilled answer. The exploration
     never enters your context; the truth it produced stays addressable.
     A sub-agent's own Context comes back through git, not a gist: it
-    exports the Blocks it changed (exportContext with ids:) and commits
-    them, and importContext(at: its history's address) reads them.
+    exports the Blocks it changed (exportContext with ids:) to a path of
+    their own (handoff/<name>, not context/) in a commit of their own, and
+    importContext(from: that path, at: its history's address) reads them;
+    leave that commit out when you harvest its code.
   """
 }

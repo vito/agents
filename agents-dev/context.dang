@@ -418,44 +418,70 @@ let gistExportJson(ctx: Context!, gist: String!, title: String = null): String! 
 }
 
 let testContextExportGist(source: Workspace!): String! {
-  # Another session published this gist: a titled page, one of its own
-  # Blocks, and a question that took Q-1.
+  # Another session published this gist: a titled, curated page, one of its
+  # own Blocks, and a question that took Q-1.
   let other = context
     .blockWrite("notes/other", ContextBlockKind.NOTE, "from another session")
     .blockWrite("questions/old", ContextBlockKind.QUESTION, "old?", priority: p2, summary: "Old?")
-  let published = contextGitServer(exportedDir(other, [ContextExportFormat.JSON], title: "Gist title"))
+  let page = directory.withChanges(other.exportContext(source: scratch, path: "out",
+    formats: [ContextExportFormat.JSON], title: "Gist title", repo: "o/r", lead: ["notes/other"])).directory("out")
+  let published = contextGitServer(page)
+  # One published as flat markdown only, with a stray file beside it.
+  let flatGist = contextGitServer(markdownOf(context.blockWrite("notes/md-only", ContextBlockKind.NOTE, "markdown only"), flat: true)
+    .withNewFile("README.md", "kept\n"))
   let empty = contextGitServer(directory.withNewFile("README.md", "no export yet\n"))
   let url = published.url
   let mine = context.blockWrite("notes/mine", ContextBlockKind.NOTE, "this session");
   {
-    # Exporting for that gist refreshes its context.json: the title and the
-    # other session's Blocks and Q-number carry over, without a title. The
-    # session's Blocks come first, then the gist's own, in its order.
-    let doc: {{viewer: {{title: String!}}!, question_count: Int!, blocks: [{{id: String!}}!]!}}! =
+    # Exporting for that gist refreshes its context.json: the title, the
+    # curation and the other session's Blocks and Q-number carry over,
+    # without a title. The session's Blocks come first, then the gist's own.
+    let doc: {{viewer: {{title: String!, repo: String!, lead: [String!]!}}!, question_count: Int!, blocks: [{{id: String!}}!]!}}! =
       JSON.decode(gistExportJson(mine, url))
-    assert { doc.viewer.title == "Gist title" }
+    assert { doc.viewer.title == "Gist title" and doc.viewer.repo == "o/r" and doc.viewer.lead == ["notes/other"] }
     assert { doc.blocks.map { b => b.id } == ["notes/mine", "questions/old", "notes/other"] }
     assert { doc.question_count == 1 }
-    # A title passed still wins.
-    let retitled: {{viewer: {{title: String!}}!}}! = JSON.decode(gistExportJson(mine, url, title: "New title"))
-    assert { retitled.viewer.title == "New title" }
-    # A gist without a context.json yet is a fresh export: it needs a title.
+    # What the caller passes still wins.
+    let retitled: {{viewer: {{title: String!, repo: String!, lead: [String!]!}}!}}! = JSON.decode(directory.withChanges(
+      mine.exportContext(source: scratch, path: "tmp/gist", formats: [ContextExportFormat.JSON],
+        title: "New title", repo: "x/y", lead: ["notes/mine"], gist: url)).file("tmp/gist/context.json").contents)
+    assert { retitled.viewer.title == "New title" and retitled.viewer.repo == "x/y" and retitled.viewer.lead == ["notes/mine"] }
+    # A session with a question of its own numbered over the gist's must
+    # import the gist first; the error says how.
+    let asking = mine.blockWrite("questions/mine", ContextBlockKind.QUESTION, "mine?", priority: p2, summary: "Mine?")
+    let clash = gistExportJson(asking, url) rescue { e: Error => e.message }
+    assert { clash.contains("importContext(from: \"" + url + "\", onConflict: KEEP)") }
+    let reconciled = asking.importContext(source: scratch, from: url, onConflict: ContextImportConflict.KEEP)
+    let merged: {{question_count: Int!, blocks: [{{id: String!, number: Int}}!]!}}! = JSON.decode(gistExportJson(reconciled, url))
+    assert { merged.question_count == 2 and merged.blocks.length == 4 }
+    # A markdown gist: path becomes a copy of its files, so the other
+    # session's Block and the stray file are published again, not deleted.
+    let flatCopy = directory.withChanges(mine.exportContext(source: scratch, path: "tmp/gist",
+      formats: [ContextExportFormat.MARKDOWN], flat: true, gist: flatGist.url)).directory("tmp/gist")
+    assert { flatCopy.entries == ["README.md", "notes~md-only.md", "notes~mine.md"] }
+    # Stale files at path go: it mirrors the gist.
+    let stale = directory.withNewFile("tmp/gist/old.md", "stale\n").asWorkspace
+    assert { mine.exportContext(source: stale, path: "tmp/gist", formats: [ContextExportFormat.JSON], gist: url)
+      .removedPaths.filter { p => !p.hasSuffix("/") } == ["tmp/gist/old.md"] }
+    # So path must not be the workspace root.
+    let root = directory.withChanges(mine.exportContext(source: scratch, path: "", formats: [ContextExportFormat.JSON], gist: url)).entries rescue { e: Error => [e.message] }
+    assert { (root[0] ?? "").contains("directory of its own") }
+    # A gist without a Context yet is a fresh export: it needs a title.
     let untitled = gistExportJson(mine, empty.url) rescue { e: Error => e.message }
     assert { untitled.contains("name a title") }
     let fresh: {{viewer: {{title: String!}}!, blocks: [{{id: String!}}!]!}}! = JSON.decode(gistExportJson(mine, empty.url, title: "Fresh"))
     assert { fresh.viewer.title == "Fresh" and fresh.blocks.map { b => b.id } == ["notes/mine"] }
-    # The gist's context.json is JSON: other formats alone are refused.
-    let markdown = directory.withChanges(mine.exportContext(source: scratch, path: "tmp/gist", gist: url)).entries rescue { e: Error => [e.message] }
-    assert { (markdown[0] ?? "").contains("add JSON to formats") }
     # importContext reads the same git:// URL.
     assert { context.importContext(source: scratch, from: url).blockIndex.contains("notes/other") }
     null
   } rescue { e: Error => {
     published.server.stop
+    flatGist.server.stop
     empty.server.stop
     raise e.message
   }}
   published.server.stop
+  flatGist.server.stop
   empty.server.stop
   "Context gist export checks passed."
 }

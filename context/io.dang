@@ -274,24 +274,23 @@ let remoteTree(target: String!): {{tree: Directory!, sub: String!, origin: Strin
   let refAndPath = frag.split(":", limit: 2)
   let ref = refAndPath[0] ?? ""
   let sub = (refAndPath[1] ?? "").trimPrefix("/").trimRight("/")
-  let tree = if (ref == "") { git(url).head(noLock: true).tree } else { git(url).ref(ref, noLock: true).tree }
+  let tree = if (ref == "") {
+    git(url).head(noLock: true).tree(discardGitDir: true)
+  } else {
+    git(url).ref(ref, noLock: true).tree(discardGitDir: true)
+  }
   {{tree: tree, sub: sub, origin: if (sub == "") { url } else { url + ":" + sub }}}
 }
 
-# The context.json a gist (or any git URL) holds now, for exportContext to
-# refresh as if it were already at the export's path; null when it holds
-# none (a new gist, or one exported as markdown).
-let remoteContextJson(spec: String!): String {
+# The files a gist (or any git URL, at #<ref>[:<path>]) holds now, for
+# exportContext to refresh as if they were already at the export's path.
+let remoteDir(spec: String!): Directory! {
   let target = gistUrl(spec) ?? spec
   if (!isRemote(target)) {
     raise `gist "${spec}" is neither a gist id, a gist URL nor a git URL`
   }
   let at = remoteTree(target)
-  let path = if (at.sub == "") { "context.json" } else if (at.sub.hasSuffix(".json")) { at.sub } else { at.sub + "/context.json" }
-  if (!at.tree.glob(path).contains(path)) {
-    return null
-  }
-  at.tree.file(path).contents
+  if (at.sub == "") { at.tree } else { at.tree.directory(at.sub) }
 }
 
 # Read the Blocks importContext's `from` names:
