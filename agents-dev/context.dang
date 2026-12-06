@@ -460,6 +460,39 @@ let testContextExportGist(source: Workspace!): String! {
   "Context gist export checks passed."
 }
 
+let testContextImportAt(source: Workspace!): String! {
+  # A worker revised a Block both Contexts hold and wrote one of its own; it
+  # exports just those and commits them, as markdown and as JSON.
+  let chief = context
+    .blockWrite("facts/shared", ContextBlockKind.FACT, "first take")
+    .blockWrite("notes/chief", ContextBlockKind.NOTE, "only the chief's")
+  let worker = context
+    .blockWrite("facts/shared", ContextBlockKind.FACT, "revised by the worker")
+    .blockWrite("notes/worker", ContextBlockKind.NOTE, "only the worker's")
+    .blockWrite("notes/scratch", ContextBlockKind.NOTE, "not handed back")
+  let base = source.git.head.asWorkspace
+  let handed = ["facts/shared", "notes/worker"]
+  let exported = base
+    .withChanges(worker.exportContext(source: base, path: "handoff", ids: handed))
+    .withChanges(worker.exportContext(source: base, path: "handoff-json", ids: handed,
+      formats: [ContextExportFormat.JSON], title: "Handoff"))
+  let commit = exported.withCommit(changes: exported.git.uncommitted, message: "handoff",
+    date: "2026-09-15T12:00:00Z").git.head
+  # The chief's workspace has neither path: `at` reads them in the commit.
+  let clash = chief.importContext(source: scratch, from: "handoff", at: commit).blockIndex rescue { e: Error => e.message }
+  assert { clash.contains("already in the Context: facts/shared") }
+  [chief.importContext(source: scratch, from: "handoff", at: commit, onConflict: ContextImportConflict.REPLACE),
+    chief.importContext(source: scratch, from: "./handoff-json/context.json", at: commit, onConflict: ContextImportConflict.REPLACE)].each { taken =>
+    let doc = taken.compose(maxChars: 0)
+    assert { doc.contains("revised by the worker") and !doc.contains("first take") }
+    assert { doc.contains("only the worker's") and doc.contains("only the chief's") }
+    assert { !doc.contains("not handed back") }
+  }
+  let missing = chief.importContext(source: scratch, from: "elsewhere", at: commit).blockIndex rescue { e: Error => e.message }
+  assert { missing != "" and !missing.contains("block(s)") }
+  "Context import-at checks passed."
+}
+
 # Selection narrows what is written; the formats and from: are validated.
 let testContextExportSelection(source: Workspace!): String! {
   let fixture = contextIoFixture

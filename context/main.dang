@@ -1250,6 +1250,13 @@ type Context {
   Block only a top-level context.json holds; markdown wins on a shared id.
   Files without front matter are skipped and named. A forgotten Block's
   file, if it was ever exported, comes back too: delete it.
+
+  With `at`, `from` is a path in another commit, named by address: how
+  Blocks travel between agents without a gist. Another agent — a staff
+  worker, say — exports the Blocks it wrote or changed (exportContext with
+  ids:) and commits them; importContext(at: its history's address, e.g.
+  dag://staff/members/head?staff-member=<name>) reads them back, with
+  onConflict: REPLACE to take its versions of Blocks you both hold.
   """
   importContext(
     source: Workspace!,
@@ -1258,7 +1265,8 @@ type Context {
     URL, optionally with #<ref> and :<path>
     ("https://github.com/org/repo#main:context"); or a gist, by id or URL
     ("https://gist.github.com/<id>"), optionally at an older revision
-    ("https://gist.github.com/<id>#<revision>").
+    ("https://gist.github.com/<id>#<revision>"). With `at`, a path in that
+    commit.
     """
     from: String! = "context",
     """
@@ -1267,10 +1275,23 @@ type Context {
     REPLACE takes the imported one.
     """
     onConflict: ImportConflict! = ImportConflict.ERROR,
+    """
+    Read `from` in this commit instead of your workspace: any GitRef
+    address, such as another agent's committed history
+    (dag://staff/members/head?staff-member=<name>) or a git URL with a
+    #<ref> fragment.
+    """
+    at: GitRef = null,
   ): Context! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): a git URL or gist resolves live, and a gist is updated
     # in place, so a later identical import must read it as it is then.
-    let read = readFrom(source, from)
+    let commit = at
+    let read = if (commit == null) {
+      readFrom(source, from)
+    } else {
+      let path = from.trimSpace.trimPrefix("./").trimPrefix("/").trimRight("/")
+      readTree(commit.tree, if (path == ".") { "" } else { path }, `${commit.commit.truncate(12)}:${path}`)
+    }
     let incoming = read.blocks
     let ids = incoming.map { b => b.address }
     let dupes = ids.filter { id => ids.filter { x => x == id }.length > 1 }.uniq
@@ -1666,5 +1687,8 @@ type Context {
     If you have a delegation tool, pair them: farm noisy legwork out to a
     sub-agent, then blockWrite only the distilled answer. The exploration
     never enters your context; the truth it produced stays addressable.
+    A sub-agent's own Context comes back through git, not a gist: it
+    exports the Blocks it changed (exportContext with ids:) and commits
+    them, and importContext(at: its history's address) reads them.
   """
 }

@@ -115,6 +115,12 @@ type AgentsDev {
     null
   }
 
+  """Check importContext(at:) reads Blocks another agent exported and committed, as markdown or JSON, from that commit."""
+  contextImportAt(source: Workspace!): Void @check {
+    print(testContextImportAt(source: source))
+    null
+  }
+
   """Check exportContext's ids/tags/kinds selection and its validation, and importContext's error for a missing path."""
   contextExportSelection(source: Workspace!): Void @check {
     print(testContextExportSelection(source: source))

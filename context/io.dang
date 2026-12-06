@@ -297,8 +297,8 @@ let remoteContextJson(spec: String!): String {
 # Read the Blocks importContext's `from` names:
 #   * a gist id, or a gist URL (https://gist.github.com/[<owner>/]<id>[.git])
 #     — its git repository, at its default branch;
-#   * a git URL (https:// ssh:// git@), optionally #<ref> and :<path>, as
-#     in "https://github.com/org/repo#main:context";
+#   * a git URL (https:// ssh:// git@ git://), optionally #<ref> and :<path>,
+#     as in "https://github.com/org/repo#main:context";
 #   * otherwise a workspace path.
 # A path ending in .json is read as a context.json document, anything else
 # as a directory (readBlocksDir).
@@ -316,14 +316,17 @@ let readFrom(source: Workspace!, from: String!): {{blocks: [Block!]!, skipped: [
     return readBlocksDir(target.trimRight("/"), source.directory(target))
   }
   let at = remoteTree(target)
-  let tree = at.tree
-  let sub = at.sub
-  let origin = at.origin
-  if (sub.hasSuffix(".json")) {
-    let doc = parseJsonBlocks(origin, tree.file(sub).contents)
+  readTree(at.tree, at.sub, at.origin)
+}
+
+# Read the Blocks at path in a git tree: a .json path as a context.json
+# document, anything else (the root, when empty) as a directory.
+let readTree(tree: Directory!, path: String!, origin: String!): {{blocks: [Block!]!, skipped: [String!]!, questions: Int!}}! {
+  if (path.hasSuffix(".json")) {
+    let doc = parseJsonBlocks(origin, tree.file(path).contents)
     return {{blocks: doc.blocks, skipped: [] :: [String!]!, questions: doc.questions}}
   }
-  let dir = if (sub == "") { tree } else { tree.directory(sub) }
+  let dir = if (path == "") { tree } else { tree.directory(path) }
   readBlocksDir(origin, dir)
 }
 
