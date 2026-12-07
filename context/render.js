@@ -64,8 +64,14 @@ function parseContext(doc) {
     strings(viewer[name], 'viewer.' + name);
     if (new Set(viewer[name]).size !== viewer[name].length || viewer[name].some(id => !known.has(id))) fail('viewer.' + name + ' must contain unique known block ids.');
   }
-  if (viewer.ownQuestions.some(id => known.get(id).kind !== 'question' || !active(known.get(id)))) fail('viewer.ownQuestions must name active questions.');
-  return {kinds, all, known, numbered, active, live, gone, dropped, viewer};
+  if (viewer.ownQuestions.some(id => known.get(id).kind !== 'question')) fail('viewer.ownQuestions must name questions.');
+  // A question superseded or dropped after ownQuestions was written (a gist
+  // edited by hand, say) is no longer open: leave it out rather than reject
+  // the Context. This only withholds answer controls, never grants them.
+  const stale = viewer.ownQuestions.filter(id => !active(known.get(id)));
+  if (stale.length) console.warn('Context: viewer.ownQuestions names inactive questions, ignoring: ' + stale.join(', '));
+  const own = {...viewer, ownQuestions: viewer.ownQuestions.filter(id => !stale.includes(id))};
+  return {kinds, all, known, numbered, active, live, gone, dropped, viewer: own};
 }
 function renderContext(doc, questions, fallbackTitle) {
   'use strict';

@@ -366,6 +366,17 @@ test('JSON-backed Context exports', {timeout: 180000}, async t => {
         await expect(page.getByRole('alert')).toContainText(message);
         assert.equal(await page.locator('.blk, input[type=radio]').count(), 0);
       }
+      // ownQuestions naming a question superseded since is stale, not invalid.
+      const stale = structuredClone(doc);
+      stale.blocks.find(b => b.id === 'questions/urgent').status = 'superseded';
+      await gist({content: JSON.stringify(stale)});
+      const warnings = [], onConsole = m => m.type() === 'warning' && warnings.push(m.text());
+      page.on('console', onConsole);
+      await page.goto(gistURL + '&view=questions'); await ready();
+      page.off('console', onConsole);
+      await expect(page.locator('[id="q-questions/urgent"]')).toHaveCount(0);
+      assert.ok(warnings.some(w => w.includes('ownQuestions') && w.includes('questions/urgent')), warnings.join('\n'));
+      await expect(page.locator('section.q').first()).toBeVisible();
       await page.route(apiURL, route => route.fulfill({status:403, json:{message:'rate limit'}}));
       await page.goto(gistURL); await expect(page.getByRole('alert')).toContainText('HTTP 403');
       await page.route(apiURL, route => route.abort());
