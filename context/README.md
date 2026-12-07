@@ -1,7 +1,12 @@
 # context
 
 A session's working truth as a set of **Blocks**, held in module state
-*beside* the agent's conversation, not inside it.
+*beside* the agent's conversation, not inside it, and published to a gist
+for humans to read, answer and resume from.
+
+```sh
+dagger install github.com/vito/agents/context
+```
 
 ## The problem
 
@@ -24,6 +29,74 @@ the message log. Compaction rewrites messages but can't touch it. Blocks
 aren't pushed into the conversation. The agent pulls them back, within a
 bounded budget.
 
+## For the human: the gist loop
+
+A Context lives in a gist, not in the repo. The gist keeps it out of the
+project's history, but it can still be linked, has its own revisions, and
+any later session can pick it up again.
+
+1. **Publish.** Ask the agent to publish its Context. It exports JSON into
+   a scratch directory of its own and syncs that directory to a gist with
+   whatever gist tool it has (`gistSync`, `gh gist create`, ...). The
+   directory is only staging for the gist, so don't commit it.
+
+   ```
+   exportContext(formats: [JSON], path: "tmp/context", title: "<what it explains>")
+   ```
+
+   A new gist needs a `title` that names the task, branch or PR. Gists are
+   secret by default, so anyone with the link can read them but they aren't
+   listed.
+
+2. **Read.** Open the hosted viewer:
+
+   ```
+   https://vito.github.io/agents/context/v1/?gist=<id>
+   https://vito.github.io/agents/context/v1/?gist=<id>&view=questions
+   https://vito.github.io/agents/context/v1/?gist=<id>&view=history
+   ```
+
+   The main page shows "At a glance" (the Blocks named in `lead:`), open
+   questions, kind and tag filters, and every Block as a card. The history
+   view shows each revision of the gist, what changed between revisions,
+   and how to revert to one.
+
+3. **Answer.** The questions view lists open questions by priority, with
+   their options as radio buttons and a notes box. It builds a prompt
+   citing `Q-` numbers that you paste back to the agent. The agent records
+   each answer as a `DECISION` that supersedes the question.
+
+4. **Update in place.** The agent re-exports with `gist: <id>` and syncs to
+   the same gist, so the URL and revision history stay the same. The export
+   starts from the gist's current files. That keeps its title, viewer
+   settings, Q-number high-water mark, and any Blocks other sessions wrote
+   there. It warns before overwriting a Block whose gist copy differs.
+
+5. **Resume.** In a fresh session, or after `install`/`reload` (which reset
+   module state), run:
+
+   ```
+   importContext(from: "<gist id or URL>")
+   ```
+
+   This brings the Blocks back with their statuses and Q-numbers.
+   `https://gist.github.com/<id>#<revision>` imports an older revision.
+   `onConflict: KEEP | REPLACE` decides what happens when the session
+   already holds an id.
+
+6. **Browse them all.** `dashboard/` is a local, single-user page that
+   shows every Context gist you own as a card, secret gists included. It
+   uses your token from `gh`, which stays on the server side:
+
+   ```sh
+   dagger -m github.com/vito/agents/context/dashboard call \
+     --token=cmd://"gh auth token" serve up --ports=8080:8080
+   ```
+
+Other formats exist for edge cases. `formats: [HTML], offlineHtml: true`
+writes self-contained pages that work over `file://`, and `MARKDOWN` writes
+one front-matter file per Block.
+
 ## Tool surface
 
 | Phase   | Tool            | What it does |
@@ -35,8 +108,8 @@ bounded budget.
 | Query   | `orient`        | After compaction, a bounded view of active pinned Blocks (12000 characters by default). |
 |         | `blockIndex`    | One line per Block (id, kind, size, tags, flags) under a totals headline. |
 |         | `compose`       | Selected Blocks by `ids`/`tags`/`kinds`, with a manifest of what was left out and why. |
-| Move    | `exportContext` | Write Markdown, JSON or HTML into the workspace's pending changes. |
-|         | `importContext` | Read Blocks back from a workspace path, a git URL, a gist, or another agent's commit (`at:`). |
+| Move    | `exportContext` | Stage `context.json` in pending changes, ready to publish as a gist. `gist:` refreshes an existing one. |
+|         | `importContext` | Load Blocks from a gist (at any revision), a git URL, a workspace path, or another agent's commit (`at:`). |
 
 **Kinds:** `GLOSSARY`, `FACT`, `DECISION`, `DESIGN`, `RESULT`, `QUESTION`,
 `NOTE`. `compose` renders them in that order, so definitions come before the
@@ -68,48 +141,20 @@ tools both survive compaction.
   has been contradicted, and drop one that is moot.
 - **Delegate the noise.** Give exploration to a sub-agent and `blockWrite`
   only the answer it brings back. A worker's own Blocks come back through
-  git: it exports them to `handoff/<name>`, and you run
-  `importContext(from: ..., at: <its history>)`.
-- **Export before recomposing.** State survives compaction but not
-  `install`/`reload`.
+  its sandboxed git history: it exports them to `handoff/<name>`, and you
+  run `importContext(from: ..., at: <its history>)`. Leave that commit out
+  when you harvest the worker's code.
+- **Publish before recomposing.** State survives compaction but not
+  `install`/`reload`, so push it to the gist first.
 
 Every mutation prints a short confirmation plus the set's headline (counts
 and pin cost), so the end of the transcript always shows the set's shape.
 
-## For the human
-
-- **Review in the repo.** `exportContext` (Markdown by default) writes one
-  front-matter `.md` per Block under `context/`, ready to commit next to the
-  code that motivated it.
-- **Read it in a browser.** Export JSON (with a `title`) into its own
-  directory and publish it as a gist. Then open:
-
-  ```
-  https://vito.github.io/agents/context/v1/?gist=<id>
-  https://vito.github.io/agents/context/v1/?gist=<id>&view=questions
-  https://vito.github.io/agents/context/v1/?gist=<id>&view=history
-  ```
-
-  Update the gist in place (`exportContext(gist: <id>)`) to keep its
-  revision history and any Blocks other sessions added.
-- **Answer questions.** The questions view lists open questions by priority,
-  with their options as radio buttons and a notes box. It builds a prompt
-  citing the `Q-` numbers that you paste back to the agent.
-- **Offline.** `formats: [HTML], offlineHtml: true` produces self-contained
-  pages that work over `file://`.
-- **Dashboard.** `dashboard/` is a local, single-user page that shows every
-  Context gist you own as a card:
-
-  ```sh
-  dagger -m ./context/dashboard call --token=cmd://"gh auth token" \
-    serve up --ports=8080:8080
-  ```
-
 ## Files
 
 - `main.dang`: the `Context` type, its tools, and the agent system prompt.
-- `io.dang`: Markdown/JSON formats, plus reading from a workspace path, a
-  git URL or a gist.
+- `io.dang`: JSON/Markdown formats, plus reading from a gist, a git URL or
+  a workspace path.
 - `html.dang`, `dynamic.dang`: offline HTML rendering and the JSON-backed
   page shells.
 - `render.js`, `interactions.js`, `boot.js`, `context.css`: viewer assets
@@ -122,8 +167,5 @@ and pin cost), so the end of the transcript always shows the set's shape.
 
 This module is the *session* half of the
 [Context/Blocks design](https://gist.github.com/vito/6c12ba8aff1e3576f9ce2b9d446540f0).
-The durable half isn't here: verification of committed context (anchors,
-asserts, drift) and the CI checks for it. `exportContext` is the bridge
-between the two.
-
-Install it with `dagger install github.com/vito/agents/context`.
+The durable half isn't here: verification of context against the code
+(anchors, asserts, drift) and the CI checks for it.
