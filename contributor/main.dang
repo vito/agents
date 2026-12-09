@@ -82,8 +82,8 @@
 #
 # Stacked pull requests come from GitHub itself rather than a bespoke tool:
 # the toolbox carries the gh-stack extension, so `gh stack` runs through
-# the `gh` tool, and the agent role installs GitHub's gh-stack skill with
-# `gh skill install` (LLM.withSkills). The skill assumes a local clone
+# the `gh` tool, and the agent role loads GitHub's public gh-stack skill
+# from a pinned archive (LLM.withSkills). The skill assumes a local clone
 # whose branches gh-stack manages; here gh runs in a throwaway snapshot,
 # so the system prompt adapts it: layers are pushed with the git tools,
 # opened with `gh pr create` against their predecessor's branch, and
@@ -100,6 +100,12 @@
 # remote is configured, the tools fall back to the checkout's own origin
 # remote: the toolbox mounts the workspace's git directory at .git, so git —
 # and therefore gh — sees the repository it is operating on.
+
+# Static capability guard; never evaluate a module source to check the
+# engine version. Older engines silently ignore lateBoundCredentials in
+# the manifest. Make them reject this module at type-check time instead
+# of composing an eagerly authenticated receiver or exposing the slot.
+let credentialNames(source: ModuleSource!): [String!]! { source.lateBoundCredentials }
 
 # Tail-truncate command output to keep tool results context-friendly.
 let tailLines = 200
@@ -136,8 +142,10 @@ mount other repositories into the workspace, push to a fork, and
 switch the conversation to a checkout of another repository.
 """
 type Contributor {
-  # Private so the secret is never exposed as a field/tool argument.
-  let token: Secret = null
+  # Explicit API constructor overrides only. The module manifest keeps the
+  # configured value out of the constructor: the engine supplies it to the
+  # consuming method's hidden githubToken argument at invocation instead.
+  let explicitToken: Secret = null
   # The GitHub repository bare issue/PR numbers resolve against. Private:
   # configured in settings, not steered per-call.
   let remote: String! = ""
@@ -161,8 +169,10 @@ type Contributor {
 
         dagger settings --global contributor githubToken 'cmd://gh auth token'
 
-    Without it, everything that talks to GitHub is unavailable. Git
-    operations use the host's own git credentials instead.
+    Configured tokens are resolved only when a GitHub operation runs.
+    Direct API callers may pass a Secret here instead; that explicit
+    receiver is not portable across sessions. Without either, GitHub
+    operations are unavailable. Git uses the host's own git credentials.
     """
     githubToken: Secret = null,
     """
@@ -180,7 +190,7 @@ type Contributor {
     """
     remote: String! = "",
   ) {
-    self.token = githubToken
+    self.explicitToken = githubToken
     self.remote = remote
     self
   }
@@ -199,7 +209,9 @@ type Contributor {
       return base
     }
     let composed = base
-      .withTools(currentNode, except: plumbing)
+      # Drop legacy receiver state (which could hold a configured Secret)
+      # when reloading an older Contributor binding.
+      .withTools(currentNode, except: plumbing, version: 2)
       .withSystemPrompt(systemPrompt)
     # GitHub's own gh-stack skill teaches `gh stack`; the system prompt says
     # how stacks work with these tools.
@@ -229,7 +241,7 @@ type Contributor {
       # binding for this one, the engine resets the receiver to the new
       # (read-only) object instead of carrying the old object's state over
       # (core/agents_reload.go preserveRecomposedTools).
-      .withTools(currentNode.{{... on Dagger.Contributor!}}.asReadOnly, except: plumbing + writeTools, version: 1)
+      .withTools(currentNode.{{... on Dagger.Contributor!}}.asReadOnly, except: plumbing + writeTools, version: 3)
       .withSystemPrompt(readOnlyPrompt)
   }
 
@@ -280,10 +292,11 @@ type Contributor {
     ["pr", "view", "14174"] or ["issue", "list", "--label", "bug"].
     """
     args: [String!]!,
+    githubToken: Secret = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): any invocation may mutate GitHub or read something
     # live; never replay a previous result from the session cache.
-    let tok = token
+    let tok = explicitToken ?? githubToken
     if (tok == null) {
       raise noTokenError
     }
@@ -472,13 +485,14 @@ type Contributor {
     with `path`/`line`.
     """
     replyTo: String! = "",
+    githubToken: Secret = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): posting a comment is a side effect, not something to
     # replay from the session cache.
     if (readOnlyMode) {
       raise readOnlyError("comment")
     }
-    let tok = token
+    let tok = explicitToken ?? githubToken
     if (tok == null) {
       raise noTokenError
     }
@@ -574,13 +588,14 @@ type Contributor {
     The replacement text.
     """
     newText: String!,
+    githubToken: Secret = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): reads the live text, then edits it — never replay
     # either from the session cache.
     if (readOnlyMode) {
       raise readOnlyError("updateComment")
     }
-    let tok = token
+    let tok = explicitToken ?? githubToken
     if (tok == null) {
       raise noTokenError
     }
@@ -654,10 +669,11 @@ type Contributor {
     like "https://github.com/dagger/dagger/pull/13831#discussion_r3732814956".
     """
     pr: String!,
+    githubToken: Secret = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): review threads are live conversations — new replies must
     # show up on the next read, not be replayed from the session cache.
-    let tok = token
+    let tok = explicitToken ?? githubToken
     if (tok == null) {
       raise noTokenError
     }
@@ -826,13 +842,14 @@ type Contributor {
     The gist's description. Empty leaves an existing gist's as it is.
     """
     description: String! = "",
+    githubToken: Secret = null,
   ): String! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): creating or updating a gist is an effect on GitHub; a
     # later identical call must publish again, not replay the first result.
     if (readOnlyMode) {
       raise readOnlyError("gistSync")
     }
-    let tok = token
+    let tok = explicitToken ?? githubToken
     if (tok == null) {
       raise noTokenError
     }
@@ -1167,7 +1184,7 @@ type Contributor {
   }
 
   # git, jq, gh and its gh-stack extension, with nothing of the workspace
-  # mounted: the toolbox's base, and where the skills are installed.
+  # mounted. Built only for an operation that needs the toolbox.
   let ghImage: Container! {
     container
       .from("alpine:3.22")
@@ -1179,31 +1196,15 @@ type Contributor {
       .withExec(["gh", "extension", "install", "github/gh-stack", "--pin", ghStackVersion])
   }
 
-  # The gh-stack agent skill, installed with `gh skill install` at a pinned
-  # version for the agent role's withSkills. Null when it cannot be
-  # installed: without a token gh cannot fetch it, and a skill that fails to
-  # install must not break composition of the tools. The install never fails
-  # the exec, so a failure is cached like a success instead of re-running
-  # on every composition.
+  # Composition needs only gh-stack's public skill files, not a gh toolbox
+  # or a credential. Pin both the upstream revision and archive contents;
+  # a failed anonymous fetch omits the skill without affecting the tools.
   let stackSkills: Directory {
-    let tok = token
-    if (tok == null) {
-      return null
-    }
-    let script = """
-      set -eu
-      GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
-      export GH_TOKEN
-      mkdir -p /skills
-      gh skill install github/gh-stack skills/gh-stack --pin "$GH_STACK_VERSION" --dir /skills || true
-    """
-    let dir = ghImage
-      .withEnvVariable("GH_PROMPT_DISABLED", "1")
-      .withEnvVariable("GH_NO_UPDATE_NOTIFIER", "1")
-      .withEnvVariable("GH_STACK_VERSION", ghStackVersion)
-      .withSecretVariable("GH_TOKEN", tok)
-      .withExec(["sh", "-c", script])
-      .directory("/skills")
+    let dir = http(
+      "https://codeload.github.com/github/gh-stack/tar.gz/29a36d314be664583705f18e41cebdf2b61ad514",
+      name: "gh-stack.tar.gz",
+      checksum: "sha256:5cf0a7e69e087bdfdbcecd6fbf496b38bd8accd3ec02bc9582d392ee834ab8e8",
+    ).extract(stripComponents: 1).directory("skills")
     # Decide HERE, so nothing surfaces later from inside the conversation.
     let installed = dir.exists("gh-stack/SKILL.md") rescue {
       e: Error => false

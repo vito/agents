@@ -34,8 +34,8 @@ let checkContributorMountsOutsideToolbox: String! {
 
 # `gh stack` through the gh tool, offline with a fake token: the extension
 # runs (help needs no authentication), the guards refuse merging and PR URLs
-# from several repositories before gh runs, and a token that cannot install
-# the gh-stack skill still composes the tools, just without the skill.
+# from several repositories before gh runs. Tool and public skill composition
+# don't use the explicit token on the API caller.
 let checkContributorStack: String! {
   let ws = contributorEmptyRepo
   let fake = contributor(githubToken: setSecret("contributor-stack-test-token", "not-a-real-token"))
@@ -56,11 +56,12 @@ let checkContributorStack: String! {
     e: Error => e.message
   }
   assert("refuses gh stack merge behind a leading flag") { hidden.contains("gh stack merge is not available") }
-  let composed = fake.agent(llm.withWorkspace(ws))
+  let composed = contributor.agent(llm.withWorkspace(ws))
   assert("composes the gh tool") { toolNames(composed.tools).contains("gh") }
+  assert("credential inputs are not model arguments") { !composed.tools.contains("githubToken") }
   let skills = composed.skills.{{name}}.map { s => s.name }
-  assert("omits the gh-stack skill when it cannot be installed") { !skills.contains("gh-stack") }
-  "gh stack runs through gh, merge and mixed repositories are refused, and a failed skill install leaves the tools composed"
+  assert("loads the pinned public skill without a constructor token") { skills.contains("gh-stack") }
+  "gh stack runs through gh, merge and mixed repositories are refused, and the public skill needs no token"
 }
 
 # gistSync's checks before it reaches GitHub, offline with a fake token: a
