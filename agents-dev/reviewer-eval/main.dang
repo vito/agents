@@ -4,8 +4,8 @@
 #
 # agents-dev's reviewerEval and reviewerEvalScore run this module in a
 # plain-directory fixture workspace, beside a copy of this repository's
-# reviewer (and committer, contributor and the workspace's editor, for the
-# caller a review composes its sub-agents from), with the inputs under
+# reviewer (and committer, contributor and the workspace's editor, which the
+# gate composes its sub-agents from), with the inputs under
 # input/. A plain directory on purpose: the engine
 # gates LLM.loop/step made from a git-sourced module behind an interactive
 # "Allow LLM access?" prompt (core/llm.go LLM.allowed), and an agent's loop
@@ -18,39 +18,24 @@
 # it is never a check, and never runs by accident.
 type ReviewerEval {
   """
-  Review the case in input/case.json with the number of finders in
-  input/params.json, the way an agent holding the params' agents
-  (committer, contributor, the editor) and reviewer would: the caller is
-  spawned from those entries and never runs a turn of its own. Returns
-  result.json: the review's report, the default model the sub-agents ran
-  on, and the wall time in seconds.
+  Run the reviewer's gate on the case in input/case.json with the number of
+  finders in input/params.json. The gate composes its sub-agents from the
+  fixture workspace (the read-only committer and contributor, the editor),
+  as it would in a pipeline. Returns result.json: the review's report, the
+  default model the sub-agents ran on, and the wall time in seconds.
   """
   run(source: Workspace!): File! @cache(policy: FunctionCachePolicy.Never) {
     let c: {{repo: String!, head: String!, base: String!}}! = JSON.decode(source.file("input/case.json").contents)
-    # `agents`: the modules beside reviewer the fixture holds, in order.
-    let p: {{finders: Int!, agents: [String!]!}}! = JSON.decode(source.file("input/params.json").contents)
-    let entries: [Expertise!]! = []
-    (p.agents + ["reviewer"]).each { m =>
-      let found = entriesAt(source, `dag://${m}/agent`)
-      if (found.isEmpty) {
-        raise `the fixture workspace has no dag://${m}/agent`
-      }
-      entries += found
-    }
+    # `agents` only shaped the fixture workspace the gate composes from.
+    let p: {{finders: Int!, agents: [String!]!, nonce: String!}}! = JSON.decode(source.file("input/params.json").contents)
 
     let repo = git(c.repo)
-    # The clocks are data dependencies of the review (the caller's name) and
-    # of its summary, so they read before and after it, not whenever.
-    let started = clockSeconds("start")
-    let chief = llm.withWorkspace(source).spawn(name: "eval-chief-" + toString(started), expertise: entries)
-    let out = reviewer
-      .review(caller: chief, source: source, head: repo.ref(c.head), base: repo.ref(c.base), finders: p.finders) rescue {
-        e: Error => {
-          chief.stop
-          raise "review failed: " + e.message
-        }
-      }
-    chief.stop
+    # Each clock reads a scalar, so it is taken where it stands: before the
+    # review, and after it (its label depends on the review's output).
+    let started = clockSeconds("start-" + p.nonce)
+    let out = reviewer.gate(source: source, head: repo.ref(c.head), base: repo.ref(c.base), finders: p.finders) rescue {
+      e: Error => raise "review failed: " + e.message
+    }
     let finished = clockSeconds("finish-" + toString(out.split("\n").length))
     result(JSON.encode({{
       review: out,
@@ -109,10 +94,6 @@ type ReviewerEval {
 
 let result(json: String!): File! {
   directory.withNewFile("result.json", json).file("result.json")
-}
-
-let entriesAt(ws: Workspace!, uri: String!): [Expertise!]! {
-  ws.artifacts.filterUri(uri: uri).asExpertise.{{ id }}.map { node(id: _.id).{{ ... on Expertise! }} }
 }
 
 # Seconds since the epoch, from a fresh exec (the label and nonce keep it
