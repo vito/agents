@@ -210,38 +210,38 @@ let testCommitterReadonly(source: Workspace!): String! {
   let roNames = composedToolNames(ro, bare)
   assert("the full committer has push") { fullNames.contains("push") }
   assert("the full committer hides the read-only role constructors") { !fullNames.contains("readonly") and !fullNames.contains("asReadOnly") }
-  # Everything but push: the read-only toolset is the full one minus push.
-  assert("the read-only committer lacks push") { !roNames.contains("push") }
-  assert("the read-only committer has every other tool") { roNames.length == fullNames.length - 1 }
-  ["status", "diff", "commit", "reset", "log", "show", "cherryPick", "rebase"].each { n =>
-    assert(`the read-only committer has ${n}`) { roNames.contains(n) }
+  # Exactly the history readers, and restore for discarding probe edits.
+  assert("the read-only committer has exactly status, diff, restore, log, show and fileAt") {
+    roNames == ["status", "diff", "restore", "log", "show", "fileAt"]
   }
-  # Its prompt does not teach the push it lacks.
+  # Its prompt teaches only those tools.
   let roPrompts = systemTexts(ro).join("\n")
-  assert("the read-only prompt teaches cherryPick") { roPrompts.contains("`cherryPick` — take commits") }
-  assert("the read-only prompt does not teach push") { !roPrompts.contains("`push` — publish") and !roPrompts.contains("call to publish") and !roPrompts.contains("only push when asked") }
+  assert("the read-only prompt teaches fileAt and restore") { roPrompts.contains("`fileAt` — ") and roPrompts.contains("`restore` — ") }
+  assert("the read-only prompt does not teach the tools the role lacks") {
+    !roPrompts.contains("`push` — ") and !roPrompts.contains("`commit` — ") and !roPrompts.contains("`rebase` — ") and !roPrompts.contains("`cherryPick` — ") and !roPrompts.contains("HARVESTING")
+  }
   assert { systemTexts(full).join("\n").contains("`push` — publish") }
-
-  # A tool that returns the conversation rebinds the toolset itself. Through
-  # the read-only object, reset keeps push hidden; the same call through the
-  # full object hands the conversation a full binding — which is why hiding
-  # tools with a one-off withTools(except:) on top of a composition would not
-  # hold, and why the role lives in the object's state.
-  let reader = committer.asReadOnly
-  let afterReset = composedToolNames(reader.reset(llm: ro, source: source, commit: "HEAD"), bare)
-  assert("reset through the read-only committer keeps push hidden") { !afterReset.contains("push") and afterReset.contains("commit") }
-  let viaFull = composedToolNames(committer.reset(llm: ro, source: source, commit: "HEAD"), bare)
-  assert("reset through the full committer binds push") { viaFull.contains("push") }
 
   # Sticky across a later composition of the full agent, and its reload.
   let thenFull = ro.compose(expertise: expertiseAt(source, "dag://committer/agent"))
   let thenFullNames = composedToolNames(thenFull, bare)
-  assert("read-only then full committer still lacks push") { !thenFullNames.contains("push") and thenFullNames.contains("commit") }
+  assert("read-only then full committer still lacks push and commit") { !thenFullNames.contains("push") and !thenFullNames.contains("commit") and thenFullNames.contains("log") }
   let reloadedNames = composedToolNames(reloadIn(thenFull, source), bare)
-  assert("read-only then full committer lacks push after reload") { !reloadedNames.contains("push") and reloadedNames.contains("commit") }
+  assert("read-only then full committer lacks push and commit after reload") { !reloadedNames.contains("push") and !reloadedNames.contains("commit") }
 
-  # The hidden push refuses too.
-  let pushed = reader.push(source: source, branch: "readonly-check") rescue { e: Error => e.message }
-  assert("read-only push is refused") { readOnlyRefused(pushed) }
+  # The hidden tools that change history or a remote refuse a direct call
+  # too, before touching anything.
+  let reader = committer.asReadOnly
+  let here = source.git.head
+  let refusals = [
+    reader.push(source: source, branch: "readonly-check") rescue { e: Error => e.message },
+    reader.commit(source: source, message: "check: must not land\n\nRefused.").git.head.commitSHA rescue { e: Error => e.message },
+    reader.reset(llm: ro, source: source, commit: "HEAD").lastReply rescue { e: Error => e.message },
+    reader.rebase(llm: ro, source: source, ref: here).lastReply rescue { e: Error => e.message },
+    reader.cherryPick(source: source, from: here).git.head.commitSHA rescue { e: Error => e.message },
+  ]
+  ["push", "commit", "reset", "rebase", "cherryPick"].each { n, i =>
+    assert(`read-only ${n} is refused`) { readOnlyRefused(refusals[i] ?? "") }
+  }
   "Committer read-only role checks passed."
 }

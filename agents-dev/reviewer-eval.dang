@@ -347,6 +347,7 @@ let reviewerEvalFixture(source: Workspace!, agents: [String!]!, input: Directory
   ]
   let dir = directory
     .withDirectory("reviewer", source.directory("/reviewer"))
+    .withDirectory("jev", source.directory("/jev"))
     .withDirectory("reviewer-eval", source.directory("/agents-dev/reviewer-eval"))
     .withDirectory("input", input)
   agents.each { m =>
@@ -363,6 +364,12 @@ let reviewerEvalFixture(source: Workspace!, agents: [String!]!, input: Directory
   if (agents.contains("contributor") and token != "") {
     toml += ["[modules.contributor.settings]", "githubToken = " + JSON.encode(token), ""]
   }
+  # The reviewer's Jev key, so the gate triages with Jev as it would in the
+  # workspace itself (else it falls back to an editor agent).
+  let jevKey = source.configRead(key: "modules.reviewer.settings.jevApiKey", effective: true) rescue { e: Error => "" }
+  if (jevKey != "") {
+    toml += ["[modules.reviewer.settings]", "jevApiKey = " + JSON.encode(jevKey), ""]
+  }
   dir.withNewFile("dagger.toml", toml.join("\n")).asWorkspace
 }
 
@@ -377,10 +384,10 @@ let reviewerEvalGithubToken(source: Workspace!): String! {
   }
 }
 
-# What a review's caller composes besides reviewer: committer and
-# contributor from this workspace, so the sub-agents get their read-only
-# roles, and the editor the workspace's effective config installs, for its
-# file tools.
+# The modules the fixture holds besides reviewer, which the gate composes
+# its sub-agents from: committer and contributor from this workspace, for
+# their read-only roles, and the editor the workspace's effective config
+# installs, for its file tools.
 let reviewerEvalAgents(source: Workspace!): [String!]! {
   let local = ["committer", "contributor"]
   if (reviewerEvalEditorSource(source) == "") { local } else { local + ["editor"] }
@@ -467,7 +474,7 @@ let runReviewerEval(source: Workspace!, name: String!, finders: Int!, samples: I
   let footer = ran.review.match(`composed from (.+?)\.(?:\s|$)`)
   let composed = if (footer != null) { footer.captures[0] ?? "(not reported)" } else { "(not reported)" }
   let model = if (ran.model == "") { "(default model)" } else { ran.model }
-  let scored = scoreReviewerEvalText(source, name, ran.review, `reviewer with ${toString(finders)} finders`, samples, judgeModel, [
+  let scored = scoreReviewerEvalText(source, name, ran.review, `reviewer gate with ${toString(finders)} finders`, samples, judgeModel, [
     {{name: "reviewer model", value: model}},
     {{name: "composed from", value: composed}},
     {{name: "review time", value: `${toString(ran.seconds)}s`}},

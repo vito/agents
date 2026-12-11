@@ -58,3 +58,6 @@ source = "browser"
 
 [modules.reviewer]
 source = "reviewer"
+
+[modules.jev]
+source = "jev"

@@ -1,0 +1,78 @@
+# Jev checks without network calls: the request payload as built, the
+# builder's refusals, decoding a response, and send without a key.
+
+let checkJevRequests: String! {
+  let client = jev(model: "jev-1.14.0")
+
+  # A JSON state goes as JSON, with every question.
+  let built = client
+    .request(state: "  {\"claim\": \"rate is percent / 10\"}\n")
+    .withNoul("wrong", "Is `claim` a bug?", yes: "the code gives a wrong result")
+    .withChoice("kind", "What does `claim` describe?", ["bug", "docs"], descriptions: ["a wrong result", "a stale doc"])
+    .withScore("stake", "How much does `claim` matter?", ["not at all", "a lot"])
+    .payload
+  let p: {{
+    model: String!,
+    state: {{claim: String!}}!,
+    questions: Map[{{type: String!, instructions: String!}}!]!,
+  }}! = JSON.decode(built)
+  assert("the payload names the model") { p.model == "jev-1.14.0" }
+  assert("a JSON state is sent as JSON") { p.state.claim == "rate is percent / 10" }
+  # (A decoded map lists its keys sorted; answers come back by name.)
+  assert("every question goes with its type") {
+    p.questions.keys == ["kind", "stake", "wrong"] and p.questions.keys.map { k => (p.questions[k] ?? {{type: "", instructions: ""}}).type } == ["choice", "score", "noul"]
+  }
+  let criteria: {{questions: {{
+    wrong: {{criteria: {{true: String!}}!}}!,
+    kind: {{criteria: Map[String!]!}}!,
+    stake: {{criteria: [String!]!}}!,
+  }}!}}! = JSON.decode(built)
+  assert("a noul's yes criterion is sent") { criteria.questions.wrong.criteria.true == "the code gives a wrong result" }
+  assert("a choice's options map to their descriptions") { criteria.questions.kind.criteria.keys == ["bug", "docs"] and criteria.questions.kind.criteria["docs"] == "a stale doc" }
+  assert("a score's levels go lowest first") { criteria.questions.stake.criteria == ["not at all", "a lot"] }
+
+  # Plain text goes as a string.
+  let text = client.request(state: "I was charged twice.").withNoul("billing", "Is `state` about billing?").payload
+  let t: {{state: String!}}! = JSON.decode(text)
+  assert("a text state is sent as a string") { t.state == "I was charged twice." and !text.contains("criteria") }
+
+  # The builder refuses what the API would reject, before any request.
+  let refused = [
+    client.request(state: "x").payload rescue { e: Error => "error: " + e.message },
+    client.request(state: "x").withNoul("a", "?").withNoul("a", "?").payload rescue { e: Error => "error: " + e.message },
+    client.request(state: "x").withChoice("c", "?", ["only"]).payload rescue { e: Error => "error: " + e.message },
+    client.request(state: "x").withChoice("c", "?", ["a", "b"], descriptions: ["one"]).payload rescue { e: Error => "error: " + e.message },
+    client.request(state: "x").withScore("s", "?", ["one"]).payload rescue { e: Error => "error: " + e.message },
+  ]
+  assert("a request with no questions is refused") { (refused[0] ?? "").contains("at least one question") }
+  assert("a repeated question id is refused") { (refused[1] ?? "").contains("already in this request") }
+  assert("a choice with one option is refused") { (refused[2] ?? "").contains("at least two options") }
+  assert("a choice with some descriptions missing is refused") { (refused[3] ?? "").contains("every option, or none") }
+  assert("a score with one level is refused") { (refused[4] ?? "").contains("at least two levels") }
+
+  # Decoding the documented response shapes.
+  let response = client.parse(response: "{\"model\": \"jev-1.14.0\", \"answers\": {" +
+    "\"billing\": {\"type\": \"noul\", \"noul\": 0.98}, " +
+    "\"tone\": {\"type\": \"choice\", \"choice\": \"calm\", \"confidence\": 0.7, \"probabilities\": {\"angry\": 0.15, \"calm\": 0.8, \"excited\": 0.05}}, " +
+    "\"urgency\": {\"type\": \"score\", \"score\": 1.7, \"confidence\": 0.55, \"legend\": {\"0\": \"Can wait\", \"1\": \"This week\", \"2\": \"Today\"}, \"probabilities\": {\"0\": 0.1, \"1\": 0.1, \"2\": 0.8}}}, " +
+    "\"usage\": {\"input_tokens\": 120, \"output_tokens\": 12}}")
+  assert("the answering model is kept") { response.model == "jev-1.14.0" }
+  # Probabilities as whole percents, levels in hundredths.
+  assert("a noul decodes to its probability in percent") { response.noul(id: "billing") == 98 }
+  assert("a choice decodes to its option and distribution") {
+    let probs = response.answer(id: "tone").probabilities.{{ option, percent }}
+    response.choice(id: "tone") == "calm" and probs.map { p => p.option } == ["angry", "calm", "excited"] and probs.map { p => p.percent } == [15, 80, 5]
+  }
+  assert("a score decodes to its expected level in hundredths") { response.score(id: "urgency") == 170 and response.answer(id: "urgency").confidence == 55 }
+  let wrongType = response.choice(id: "billing") rescue { e: Error => "error: " + e.message }
+  assert("reading an answer as the wrong type is an error") { wrongType.contains("is not a choice") }
+  let missing = response.noul(id: "nope") rescue { e: Error => -1 }
+  assert("reading an answer nobody asked for is an error") { missing == -1 }
+  let garbage = client.parse(response: "<html>502 Bad Gateway</html>").model rescue { e: Error => "error: " + e.message }
+  assert("a body that is not the answers JSON is an error, not an answer") { garbage.contains("not the answers JSON") }
+
+  # No key: an error before any network call.
+  let keyless = client.request(state: "x").withNoul("a", "Is `state` x?").send.model rescue { e: Error => "error: " + e.message }
+  assert("send without an API key says how to set one") { keyless.contains("no API key") and keyless.contains("dagger settings --global jev apiKey") }
+  "Jev request checks passed."
+}
