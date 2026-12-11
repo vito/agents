@@ -174,6 +174,48 @@ let checkReviewerReport: String! {
   # No state, no votes, no caps.
   assert("the report has no fingerprints, votes or editor note") { !report.contains("fingerprint") and !report.contains("votes") and !report.contains("Editor:") }
 
+  # Jev's triage in place of the editor, on the same findings (numbered from
+  # 0 in the order they held: general's discount, eval and stale notes, then
+  # behavior's negative total, decision, speculation and shape). Answers it
+  # does not give count as no.
+  let jevAnswers = "{\"model\": \"jev-1.14.0\", \"answers\": {" +
+    "\"same_0_3\": {\"type\": \"noul\", \"noul\": 0.92}, \"same_0_5\": {\"type\": \"noul\", \"noul\": 0.82}, " +
+    "\"reproduced_0\": {\"type\": \"noul\", \"noul\": 0.92}, \"speculative_5\": {\"type\": \"noul\", \"noul\": 0.89}, " +
+    "\"taste_2\": {\"type\": \"noul\", \"noul\": 0.6}, \"speculative_6\": {\"type\": \"noul\", \"noul\": 0.77}}}"
+  let triaged = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    finderReplies: [general, behavior, "Looks good to me!", "REVIEWER SUB-AGENT FAILED: boom"],
+    triageResponse: jevAnswers,
+  )
+  assert("the triage reaches the editor's counts") { (triaged.split("\n")[0] ?? "") == "BLOCK · 1 important, 1 concern, 1 nit, 1 pre-existing, 1 decision to record" }
+  assert("the triage merges a duplicate under the reproduced member") {
+    triaged.contains("IMPORTANT:\n- #1 calc.py:2 — " + reviewerDiscountClaim + "\n") and triaged.contains("also at calc.py:3 · found by general, behavior\n")
+  }
+  assert("the triage drops speculation, with Jev's confidence, before merging it") {
+    triaged.contains("Dropped by Jev's triage (1):\n- calc.py:2 — " + reviewerSpeculativeClaim + " (behavior): speculative: it needs a future caller or change (Jev: 89%)")
+  }
+  assert("an unsettled answer keeps the finding") { triaged.contains("- #3 notes.txt:10 — " + reviewerStaleClaim) }
+  # Live, Jev called the shape concern 77% speculative; its finder argued a
+  # one-way door, which is the point of raising it.
+  assert("a foundational finding is never dropped as speculative") { triaged.contains("CONCERN:\n- #2 calc.py:3 — " + reviewerShapeClaim) }
+  assert("the footer names the triage") { triaged.contains(" with 4 finders and Jev's triage; composed from") }
+
+  # What the triage asks: four questions per finding, one per pair, about
+  # the briefing and the findings as state.
+  let payload: {{
+    state: {{briefing: String!, findings: [{{claim: String!, location: String!, reproduction: String!}}!]!}}!,
+    questions: Map[{{type: String!, instructions: String!}}!]!,
+  }}! = JSON.decode(reviewer.triagePayload(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: [general, behavior]))
+  let first = payload.state.findings[0] ?? {{claim: "", location: "", reproduction: ""}}
+  assert("the triage sends the findings that held, with their locations and reproductions") {
+    payload.state.findings.length == 7 and first.location == "calc.py:2" and first.reproduction == "ran discount(100, 50) and got -400"
+  }
+  assert("the triage asks four questions per finding and one per pair") { payload.questions.keys.length == 4 * 7 + 21 and payload.questions.keys.contains("same_5_6") and payload.questions.keys.contains("decided_6") }
+  let pair = payload.questions["same_0_3"] ?? {{type: "", instructions: ""}}
+  assert("each question names the part of the state it is about") { pair.instructions.contains("`findings[0].claim` and `findings[3].claim`") }
+
   # The editor can file a finding as a decision to record; a finding it
   # does not rule on is shown unedited, and the report says so. A location
   # that does not hold is named, not fatal.

@@ -10,9 +10,14 @@
 # 2. `gate` is the thorough tier for a later stage of a pipeline (a merge
 #    gate), never a tool: several finders try to break the change in
 #    parallel, each in its own copy of head; the code they quote is checked
-#    mechanically; with more than one finder, one editor sub-agent merges
-#    findings that describe the same problem and drops the ones not worth the
-#    author's time, saying why. The report opens with a verdict: BLOCK while
+#    mechanically; then a triage merges findings that describe the same
+#    problem and drops the ones not worth the author's time, saying why.
+#    With a TypeSafe key (the `jevApiKey` setting) the triage is one request
+#    to Jev, a model for snap judgments (../jev): it judges each finding and
+#    pair, and code decides from those judgments (triageReply). Without one,
+#    an editor sub-agent triages, when there is more than one finder. Jev
+#    cannot read code, so only the editor drops a finding that misreads it.
+#    The report opens with a verdict: BLOCK while
 #    an IMPORTANT finding caused by the change is open, INCOMPLETE when a
 #    finder did not answer, else PASS; concerns, nits, pre-existing findings
 #    and decisions are advisory.
@@ -283,7 +288,25 @@ and a thorough gate for a later pipeline stage.
 """
 type Reviewer {
   # Public for roles, the gate or checks; never tools.
-  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gate", "tally"]
+  let plumbing = ["finder", "editor", "quick", "subagentExpertise", "gateExpertise", "gate", "tally", "triagePayload"]
+  # The gate's triage key; see new.
+  let jevKey: Secret = null
+
+  new(
+    """
+    A TypeSafe API key for the gate's triage: with one, Jev merges the
+    finders' duplicate findings and drops the speculative, the matters of
+    taste and the ones the briefing records as intended, in one cheap
+    request, instead of an editor agent. Findings' claims, locations, quoted
+    code and the briefing are sent to TypeSafe. The key is personal:
+
+        dagger settings --global reviewer jevApiKey 'op://Private/Jev/credential'
+    """
+    jevApiKey: Secret = null,
+  ) {
+    self.jevKey = jevApiKey
+    self
+  }
 
   """
   Compose the review tools onto a base LLM.
@@ -426,9 +449,10 @@ type Reviewer {
   The merge gate: review a commit range thoroughly, for a pipeline stage
   rather than an agent's loop. `finders` sub-agents try to break the change
   in parallel, each in a private copy of head; findings whose quoted code is
-  not at head are dropped mechanically; with more than one finder, an editor
-  merges what describes the same problem and drops what is not worth the
-  author's time. Returns the report, whose first line is the verdict: BLOCK
+  not at head are dropped mechanically; a triage merges what describes the
+  same problem and drops what is not worth the author's time: Jev, with the
+  reviewer's `jevApiKey` setting, else an editor agent when there is more
+  than one finder. Returns the report, whose first line is the verdict: BLOCK
   while an IMPORTANT finding caused by the change is open, INCOMPLETE when a
   finder did not answer, else PASS.
 
@@ -514,12 +538,21 @@ type Reviewer {
       # runs the finders again.
       raise "review: no finder answered, so nothing was reviewed:\n" + screened.dropped.map { d => "- " + d }.join("\n")
     }
-    let editorReply: String = if (screened.kept.isEmpty or count == 1) {
+    # 2b. Triage what held: Jev when there is a key (cheap, so even one
+    # finder's findings get it), else an editor agent when there are
+    # several finders to merge.
+    let key = jevKey
+    let triaged = !screened.kept.isEmpty and key != null
+    let editorReply: String = if (screened.kept.isEmpty) {
+      null
+    } else if (key != null) {
+      triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send)
+    } else if (count == 1) {
       null
     } else {
       runAgents(s.tip, setup.editorExp, ["editor"], [editorTask(s, screened.kept)])[0] ?? ""
     }
-    report(s, screened, editorReply, composedFrom, ranAgents(count, editorReply != null))
+    report(s, screened, editorReply, composedFrom, ranAgents(count, editorReply != null, triaged))
   }
 
   """
@@ -538,6 +571,12 @@ type Reviewer {
     editorReply: String = null,
     since: GitRef = null,
     previous: String! = "",
+    """
+    A Jev response body for the triage, in place of `editorReply`: the
+    answers to the questions triageRequest asks about the findings that
+    hold, in their order.
+    """
+    triageResponse: String = null,
   ): String! {
     let escalated = escalation(previous, defaultMaxRounds)
     if (escalated != null) {
@@ -545,8 +584,28 @@ type Reviewer {
     }
     let s = prepare(source, head, base, since, briefing, previous, defaultMaxRounds)
     let screened = screen(s, finderLabels(finderReplies.length), finderReplies)
-    let edited: String = if (screened.kept.isEmpty) { null } else { editorReply }
-    report(s, screened, edited, ["(canned replies)"], ranAgents(finderReplies.length, edited != null))
+    let canned = triageResponse
+    let triaged = !screened.kept.isEmpty and canned != null
+    let edited: String = if (screened.kept.isEmpty) {
+      null
+    } else if (canned != null) {
+      triageReply(s, screened.kept, jev.parse(response: canned))
+    } else {
+      editorReply
+    }
+    report(s, screened, edited, ["(canned replies)"], ranAgents(finderReplies.length, edited != null, triaged))
+  }
+
+  """
+  The Jev request the gate's triage sends about the findings that held:
+  the briefing and the findings as state, and for each finding (numbered
+  from 0) whether it is speculative, a matter of taste, decided by the
+  briefing and reproduced, and for each pair whether it is the same
+  problem. Plumbing; public to show exactly what is sent.
+  """
+  triagePayload(source: Workspace!, head: GitRef = null, base: GitRef!, briefing: String! = "", finderReplies: [String!]!): String! {
+    let s = prepare(source, head, base, null, briefing, "", defaultMaxRounds)
+    triageRequest(jev, s, screen(s, finderLabels(finderReplies.length), finderReplies).kept).payload
   }
 
   # Spawn one agent per task, composed from `exp`, in a copy of head
@@ -1287,6 +1346,115 @@ let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, reply: String): Edited! {
 
 let maxGistChars: Int! = 90
 
+# ------------------------------------------------------------------ triage
+
+# The triage's questions about the findings that held, numbered from 0 as
+# the state lists them: one request, every question answered in parallel.
+# Jev makes the judgments; triageReply decides what to do with them.
+let triageRequest(client: Dagger.Jev!, s: Subject!, kept: [Finding!]!): Dagger.JevRequest! {
+  let state = JSON.encode({{
+    briefing: s.briefing,
+    findings: kept.map { f =>
+      {{
+        claim: f.claim,
+        worth: f.worth,
+        location: `${f.path}:${toString(f.line)}`,
+        code: quoteLines(f.evidence, maxEditorQuotedLines),
+        reproduction: f.reproduction,
+        fix: f.fix,
+      }}
+    },
+  }})
+  let tick = "`"
+  let at(i: Int!, field: String!): String! { tick + "findings[" + toString(i) + "]." + field + tick }
+  let req = client.request(state: state)
+  kept.each { f, i =>
+    let n = toString(i)
+    req = req
+      .withNoul("decided_" + n, "Does " + tick + "briefing" + tick + " say that the behavior " + at(i, "claim") + " describes is intended?")
+      .withNoul("speculative_" + n, "Does " + at(i, "claim") + " describe a problem that happens only if some future caller, change or scale does something, rather than with the code as it is now?")
+      .withNoul("taste_" + n, "Is " + at(i, "claim") + " about style, naming, formatting or a preference for different code, rather than about what the code does?")
+      .withNoul("reproduced_" + n, "Does " + at(i, "reproduction") + " say what was run and that it showed the problem " + at(i, "claim") + " describes?")
+  }
+  kept.each { a, i =>
+    kept.each { b, j =>
+      if (j > i) {
+        req = req.withNoul(`same_${toString(i)}_${toString(j)}`, "Do " + at(i, "claim") + " and " + at(j, "claim") + " describe the same root cause, so that one fix would resolve both?")
+      }
+    }
+  }
+  req
+}
+
+# Jev's yes, in percent, from which an answer counts as yes.
+let triageYes: Int! = 70
+
+# The triage's answers as the editor's reply ({"problems", "dropped"}, both
+# numbered from 1), so applyEdit treats them alike. In order:
+# - decided: the briefing records the behavior as intended. Dropped.
+# - speculative or taste, unless reproduced, and never a finding restated
+#   from the previous round (only an answer settles those). Dropped. A
+#   foundational finding is speculative by nature: its finder argued a
+#   one-way door, which is worth raising before it is walked through.
+# - the rest merge where Jev calls a pair the same problem, transitively;
+#   the lead is the first reproduced member, else the most severe, else
+#   the first. Severity and causedByChange are left to applyEdit (the
+#   highest of the members'), as an editor leaving them empty would.
+let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): String! {
+  let yes(id: String!): Int! { answers.noul(id: id) rescue { e: Error => 0 } }
+  let dropped: [String!]! = []
+  let alive: [Int!]! = []
+  kept.each { f, i =>
+    let n = toString(i)
+    let decided = yes("decided_" + n)
+    let reproduced = yes("reproduced_" + n) >= triageYes
+    let speculative = yes("speculative_" + n)
+    let taste = yes("taste_" + n)
+    let why = if (decided >= triageYes) {
+      `decided: the briefing records this behavior as intended (Jev: ${toString(decided)}%)`
+    } else if (f.previous == 0 and !reproduced and f.fixKind != "foundational" and speculative >= triageYes) {
+      `speculative: it needs a future caller or change (Jev: ${toString(speculative)}%)`
+    } else if (f.previous == 0 and !reproduced and taste >= triageYes) {
+      `taste: style or preference, not behavior (Jev: ${toString(taste)}%)`
+    } else {
+      ""
+    }
+    if (why == "") {
+      alive += [i]
+    } else {
+      dropped += [JSON.encode({{finding: i + 1, why: why}})]
+    }
+  }
+  # Each surviving finding's group, merged pair by pair.
+  let groups: [[Int!]!]! = alive.map { i => [i] }
+  alive.each { i =>
+    alive.each { j =>
+      if (j > i and yes(`same_${toString(i)}_${toString(j)}`) >= triageYes) {
+        let gi = groups.find { g => g.contains(i) } ?? [i]
+        let gj = groups.find { g => g.contains(j) } ?? [j]
+        if (!gi.contains(j)) {
+          groups = groups.filter { g => !g.contains(i) and !g.contains(j) } + [gi + gj]
+        }
+      }
+    }
+  }
+  let rank(m: Int!): Int! {
+    let f = kept[m]
+    if (f == null) {
+      return 0
+    }
+    case (f.severity) { "IMPORTANT" => 3, "CONCERN" => 2, else => 1 }
+  }
+  let problems = groups.map { g =>
+    let members = g.sort
+    let reproducedFirst = members.find { m => yes("reproduced_" + toString(m)) >= triageYes }
+    let severest = members.reduce(members[0] ?? 0) { best, m => if (rank(m) > rank(best)) { m } else { best } }
+    let lead = reproducedFirst ?? severest
+    JSON.encode({{findings: members.map { m => m + 1 }, lead: lead + 1, severity: "", decision: ""}})
+  }
+  "{\"problems\": [" + problems.join(", ") + "], \"dropped\": [" + dropped.join(", ") + "]}"
+}
+
 let decodeEdit(body: String!): {{
   problems: [{{findings: [Int!], lead: Int, severity: String, causedByChange: Boolean, decision: String}}!],
   dropped: [{{finding: Int, why: String}}!],
@@ -1452,7 +1620,7 @@ let report(s: Subject!, screened: Screened!, editorReply: String, composedFrom: 
     numbered += g.findings.length
   }
   lines += ["", footerLine(s, ran, composedFrom)]
-  lines += renderDropped("Dropped by the editor", edited.dropped)
+  lines += renderDropped(if (ran.contains("Jev's triage")) { "Dropped by Jev's triage" } else { "Dropped by the editor" }, edited.dropped)
   lines += renderDropped("Dropped by the evidence checks", screened.dropped)
   lines.join("\n")
 }
@@ -1588,9 +1756,11 @@ let footerLine(s: Subject!, ran: [String!]!, composedFrom: [String!]!): String! 
 }
 
 # The sub-agents that ran, for the footer.
-let ranAgents(finders: Int!, edited: Boolean!): [String!]! {
+let ranAgents(finders: Int!, edited: Boolean!, triaged: Boolean!): [String!]! {
   let out: [String!]! = [plural(finders, "finder")]
-  if (edited) {
+  if (triaged) {
+    out += ["Jev's triage"]
+  } else if (edited) {
     out += ["an editor"]
   }
   out

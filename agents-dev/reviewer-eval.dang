@@ -347,6 +347,7 @@ let reviewerEvalFixture(source: Workspace!, agents: [String!]!, input: Directory
   ]
   let dir = directory
     .withDirectory("reviewer", source.directory("/reviewer"))
+    .withDirectory("jev", source.directory("/jev"))
     .withDirectory("reviewer-eval", source.directory("/agents-dev/reviewer-eval"))
     .withDirectory("input", input)
   agents.each { m =>
@@ -362,6 +363,12 @@ let reviewerEvalFixture(source: Workspace!, agents: [String!]!, input: Directory
   let token = reviewerEvalGithubToken(source)
   if (agents.contains("contributor") and token != "") {
     toml += ["[modules.contributor.settings]", "githubToken = " + JSON.encode(token), ""]
+  }
+  # The reviewer's Jev key, so the gate triages with Jev as it would in the
+  # workspace itself (else it falls back to an editor agent).
+  let jevKey = source.configRead(key: "modules.reviewer.settings.jevApiKey", effective: true) rescue { e: Error => "" }
+  if (jevKey != "") {
+    toml += ["[modules.reviewer.settings]", "jevApiKey = " + JSON.encode(jevKey), ""]
   }
   dir.withNewFile("dagger.toml", toml.join("\n")).asWorkspace
 }
