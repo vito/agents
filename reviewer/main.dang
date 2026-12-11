@@ -546,7 +546,11 @@ type Reviewer {
     let editorReply: String = if (screened.kept.isEmpty) {
       null
     } else if (key != null) {
-      triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send)
+      # A failed triage must not throw away the finders' work: the findings
+      # are reported unedited, with the failure noted.
+      triageReply(s, screened.kept, triageRequest(jev(apiKey: key), s, screened.kept).send) rescue {
+        e: Error => failedReply + jevFailed + plain(e.message)
+      }
     } else if (count == 1) {
       null
     } else {
@@ -589,7 +593,9 @@ type Reviewer {
     let edited: String = if (screened.kept.isEmpty) {
       null
     } else if (canned != null) {
-      triageReply(s, screened.kept, jev.parse(response: canned))
+      triageReply(s, screened.kept, jev.parse(response: canned)) rescue {
+        e: Error => failedReply + jevFailed + plain(e.message)
+      }
     } else {
       editorReply
     }
@@ -1294,7 +1300,9 @@ let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, reply: String): Edited! {
   }
   let text = reply ?? ""
   if (text.hasPrefix(failedReply)) {
-    return Edited(findings: kept, note: "the editor failed, so nothing was merged or dropped: " + clip(plain(text.trimPrefix(failedReply)), 200))
+    let why = plain(text.trimPrefix(failedReply))
+    let who = if (why.hasPrefix(jevFailed)) { "Jev's triage" } else { "the editor" }
+    return Edited(findings: kept, note: who + " failed, so nothing was merged or dropped: " + clip(why.trimPrefix(jevFailed), 200))
   }
   let decoded = decodeEdit(jsonBody(text)) rescue { e: Error => null }
   if (decoded == null) {
@@ -1345,6 +1353,9 @@ let applyEdit(hunks: [Hunk!]!, kept: [Finding!]!, reply: String): Edited! {
 }
 
 let maxGistChars: Int! = 90
+
+# Marks a failed reply as the triage's, not an editor agent's.
+let jevFailed: String! = "Jev's triage: "
 
 # ------------------------------------------------------------------ triage
 
@@ -1401,7 +1412,13 @@ let triageYes: Int! = 70
 #   the first. Severity and causedByChange are left to applyEdit (the
 #   highest of the members'), as an editor leaving them empty would.
 let triageReply(s: Subject!, kept: [Finding!]!, answers: Dagger.JevResponse!): String! {
-  let yes(id: String!): Int! { answers.noul(id: id) rescue { e: Error => 0 } }
+  # Every answer, read at once: a response that is not the answers raises
+  # here, not as a "no" per question; a question left unanswered is a no.
+  let table: Map[Int!]! = [:]
+  answers.answers.{{ question, noul }}.each { a =>
+    table = table.with(a.question, a.noul ?? 0)
+  }
+  let yes(id: String!): Int! { table[id] ?? 0 }
   let dropped: [String!]! = []
   let alive: [Int!]! = []
   kept.each { f, i =>
@@ -1605,7 +1622,7 @@ let report(s: Subject!, screened: Screened!, editorReply: String, composedFrom: 
     lines += ["Incomplete: a finder did not answer in full (see below), so findings may be missing. Run the review again to rerun it."]
   }
   if (edited.note != "") {
-    lines += ["Editor: " + edited.note + "."]
+    lines += ["Triage: " + edited.note + "."]
   }
   let groups = [
     {{title: "IMPORTANT", findings: important}},

@@ -172,7 +172,7 @@ let checkReviewerReport: String! {
       "- finder \"general-2\" failed: boom")
   }
   # No state, no votes, no caps.
-  assert("the report has no fingerprints, votes or editor note") { !report.contains("fingerprint") and !report.contains("votes") and !report.contains("Editor:") }
+  assert("the report has no fingerprints, votes or editor note") { !report.contains("fingerprint") and !report.contains("votes") and !report.contains("Triage:") }
 
   # Jev's triage in place of the editor, on the same findings (numbered from
   # 0 in the order they held: general's discount, eval and stale notes, then
@@ -201,6 +201,12 @@ let checkReviewerReport: String! {
   # one-way door, which is the point of raising it.
   assert("a foundational finding is never dropped as speculative") { triaged.contains("CONCERN:\n- #2 calc.py:3 — " + reviewerShapeClaim) }
   assert("the footer names the triage") { triaged.contains(" with 4 finders and Jev's triage; composed from") }
+  # A response that is not the answers (an outage page, say) fails the
+  # triage, not the review.
+  let outage = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: [general], triageResponse: "<html>502</html>")
+  assert("a failed triage reports the findings unedited and says why") {
+    (outage.split("\n")[0] ?? "") == "BLOCK · 1 important, 1 nit, 1 pre-existing" and outage.contains("Triage: Jev's triage failed, so nothing was merged or dropped: jev: the response is not the answers JSON")
+  }
 
   # What the triage asks: four questions per finding, one per pair, about
   # the briefing and the findings as state.
@@ -230,7 +236,7 @@ let checkReviewerReport: String! {
     editorReply: "{\"problems\": [{\"findings\": [1], \"lead\": 1, \"severity\": \"CONCERN\", \"decision\": \"record in CLAUDE.md that percent is a whole number\"}]}",
   )
   assert("the headline counts the editor's decision and the unruled nit, which do not block") { (partial.split("\n")[0] ?? "") == "PASS · 1 nit, 1 decision to record" }
-  assert("the report says a finding the editor skipped is shown unedited") { (partial.split("\n")[2] ?? "") == "Editor: the editor did not rule on 1 finding, shown unedited." }
+  assert("the report says a finding the editor skipped is shown unedited") { (partial.split("\n")[2] ?? "") == "Triage: the editor did not rule on 1 finding, shown unedited." }
   assert("the editor's decision is recorded and a location not found at head is named") {
     partial.contains("- #2 calc.py:2 — " + reviewerDecisionClaim + "\n" +
       "  record: record in CLAUDE.md that percent is a whole number\n" +
@@ -246,9 +252,9 @@ let checkReviewerReport: String! {
     reviewerFinding("NIT", reviewerStaleClaim, [reviewerAt("notes.txt", 10, "line 10")], "\"fix\": \"renumber it\", \"causedByChange\": true"),
   ])]
   let prose = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: two, editorReply: "Both look fine to me.")
-  assert("an editor answering in prose changes nothing and says so") { (prose.split("\n")[0] ?? "") == "PASS · 2 nits" and prose.contains("Editor: the editor replied without the JSON, so nothing was merged or dropped.") }
+  assert("an editor answering in prose changes nothing and says so") { (prose.split("\n")[0] ?? "") == "PASS · 2 nits" and prose.contains("Triage: the editor replied without the JSON, so nothing was merged or dropped.") }
   let failed = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: two, editorReply: "REVIEWER SUB-AGENT FAILED: out of tokens")
-  assert("a failed editor changes nothing and says why") { (failed.split("\n")[0] ?? "") == "PASS · 2 nits" and failed.contains("Editor: the editor failed, so nothing was merged or dropped: out of tokens.") }
+  assert("a failed editor changes nothing and says why") { (failed.split("\n")[0] ?? "") == "PASS · 2 nits" and failed.contains("Triage: the editor failed, so nothing was merged or dropped: out of tokens.") }
 
   # Nothing found: no editor runs, whatever reply is canned.
   let none = reviewer.tally(
