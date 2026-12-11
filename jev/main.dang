@@ -354,12 +354,7 @@ type JevProbability {
 # The request, posted with retries on rate limits (honoring Retry-After)
 # and transient failures. The body is printed either way: the answers, or
 # the API's error.
-let postScript: String! = """
-  curl -sS --fail-with-body --retry 3 -X POST "$JEV_URL" \
-    -H "Authorization: Bearer $TYPESAFE_API_KEY" \
-    -H "Content-Type: application/json" \
-    --data-binary @/request.json
-"""
+let postScript: String! = "curl -sS --fail-with-body --retry 3 -X POST \"$JEV_URL\" -H \"Authorization: Bearer $TYPESAFE_API_KEY\" -H \"Content-Type: application/json\" --data-binary @/request.json"
 
 # A response body as the API returns it: the answers keyed by question id.
 let parseResponse(text: String!): JevResponse! {
