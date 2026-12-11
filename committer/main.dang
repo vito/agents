@@ -80,19 +80,29 @@ type Committer {
   let plumbing = ["withSavedWorkspace", "savedWorkspace", "withRebaseState", "withoutRebaseState", "saved", "readonly", "asReadOnly"]
 
   # Set only by the read-only role (via asReadOnly); private and never
-  # cleared. When set, push is neither a tool nor callable.
+  # cleared. When set, readOnlyHidden are not tools, and the ones that change
+  # history or a remote refuse even a direct call.
   let readOnlyMode: Boolean! = false
+
+  # What the read-only role hides: everything that changes history or a
+  # remote, and the history-rewriting helpers that only serve them. What
+  # stays reads history (status, diff, log, show, fileAt) or discards
+  # working-tree edits (restore), e.g. a reviewer's probe test.
+  let readOnlyHidden: [String!]! = [
+    "push", "commit", "reset",
+    "rebase", "rebaseContinue", "rebaseSkip", "rebaseAbort",
+    "cherryPickPlan", "cherryPick", "treeEqual",
+  ]
 
   # What every binding of this toolset hides, and its withTools version.
   # Tools that return the conversation (reset, rebase, ...) rebind the
   # toolset themselves: they must keep the role's except list and version,
-  # or a read-only conversation would get push back after a reset, and a
-  # reload would reset the state of a binding whose version drifted.
+  # or a reload would reset the state of a binding whose version drifted.
   let bindExcept: [String!]! {
-    if (readOnlyMode) { plumbing + ["push"] } else { plumbing }
+    if (readOnlyMode) { plumbing + readOnlyHidden } else { plumbing }
   }
   let bindVersion: Int! {
-    if (readOnlyMode) { 2 } else { toolsVersion }
+    if (readOnlyMode) { 3 } else { toolsVersion }
   }
 
   # The withTools version of this state. Bump it when stored fields are
@@ -121,28 +131,18 @@ type Committer {
   }
 
   """
-  The read-only role: every git tool except `push`, the one effect on a
-  remote. Local history operations (commit, reset, rebase, cherry-pick)
-  stay: they only touch this workspace.
+  The read-only role, for agents that read a change rather than make one (a
+  reviewer's sub-agents): the history-reading tools (status, diff, log,
+  show, fileAt) and restore, to discard working-tree edits such as a probe
+  test. Nothing that commits, rewrites history or touches a remote.
 
   Not @agent, so default composition never selects it; compose it by address
   as `dag://committer/readonly` INSTEAD of `dag://committer/agent`.
   """
   readonly(base: LLM!): LLM! {
     base
-      .withTools(currentNode.{{... on Dagger.Committer!}}.asReadOnly, except: plumbing + ["push"], version: 2)
+      .withTools(currentNode.{{... on Dagger.Committer!}}.asReadOnly, except: plumbing + readOnlyHidden, version: 3)
       .withSystemPrompt(readOnlySystemPrompt)
-      .withSystemPrompt("This conversation is read-only toward remotes: there is no push. Commit locally; your work leaves through whoever harvests your commits.")
-  }
-
-  # The full prompt minus what it says about push: its bullet, the rebase's
-  # push hint (the read-only rebase prints a harvest note instead), and the
-  # closing advice on when to push.
-  let readOnlySystemPrompt: String! {
-    systemPrompt
-      .replaceMatches("(?s)\\n[ \\t]*- `push` — publish.*?genuinely intended\\.", with: "")
-      .replaceMatches("the finished\\s+rebase prints the `push\\(branch:, expectedRemoteSHA:\\)` call to publish\\.", with: "the finished rebase says how its commits leave.")
-      .replaceMatches("\\s+—\\s+and\\s+only\\s+push\\s+when\\s+asked:\\s+a\\s+push\\s+leaves\\s+the\\s+workspace\\s+and\\s+publishes\\s+to\\s+the\\s+remote\\.", with: ".")
   }
 
   """
@@ -333,6 +333,9 @@ type Committer {
   ): Workspace! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): committing is a side effect on the workspace's state; a
     # later identical call must record a fresh commit, not replay the first.
+    if (readOnlyMode) {
+      raise readOnlyRefusal("commit")
+    }
     message = formatMessage(message)
     let changes = source.git.uncommitted.filter(include: paths)
     let picked = changes.diffStats.{{path}}.filter { s => !s.path.hasSuffix("/") }
@@ -402,6 +405,9 @@ type Committer {
     """
     hard: Boolean! = false,
   ): LLM! @cache(policy: FunctionCachePolicy.Never) {
+    if (readOnlyMode) {
+      raise readOnlyRefusal("reset")
+    }
     let want = commit.trimSpace
     if (want == "") {
       raise "reset: specify the commit to move HEAD to (log shows the history)"
@@ -562,6 +568,9 @@ type Committer {
   ): Workspace! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): the ref may point at a live agent's history, and a
     # later identical call must plan against HEAD as it is then.
+    if (readOnlyMode) {
+      raise readOnlyRefusal("cherryPick")
+    }
     if (markers) {
       if (commits.length != 1) {
         raise "cherryPick: markers: true takes exactly one commit, e.g. commits: [\"<sha>\"]; cherryPickPlan(from:) lists them"
@@ -711,6 +720,9 @@ type Committer {
   ): LLM! @cache(policy: FunctionCachePolicy.Never) {
     # @cache(Never): resolves a live remote tip and rewrites the workspace; a
     # later identical call must do both again.
+    if (readOnlyMode) {
+      raise readOnlyRefusal("rebase")
+    }
     if (rebaseOrigin != null) {
       raise `rebase: a rebase is already in progress, stopped at ${short(rebaseStopped)}; ` + "finish it with rebaseContinue, or rebaseAbort to return to where you started"
     }
@@ -977,7 +989,7 @@ type Committer {
     # workspace with no readable history gets the plain answer, not a push
     # error.
     if (readOnlyMode) {
-      raise "push is not available in read-only mode: this role must not change any remote."
+      raise readOnlyRefusal("push")
     }
     head(source).commitSHA rescue {
       e: Error => return noHistory(e.message)
@@ -1692,17 +1704,18 @@ type Committer {
       # spell out the call, branch included.
       let target = if (branch == "") { "<branch>" } else { branch }
       let detached = if (branch == "") { "HEAD is detached; " } else { `HEAD is detached from ${branch}; ` }
-      # The read-only role has no push: its work leaves through a harvest.
-      let publish = if (readOnlyMode) {
-        "in this read-only role your commits leave through whoever harvests them, not a push."
-      } else {
-        `to publish, push(branch: "${target}", expectedRemoteSHA: "<the sha the remote branch has now>") — ` + `the lease is required because the branch's history was rewritten (${short(oldHead)} if nothing was pushed since).`
-      }
+      let publish = `to publish, push(branch: "${target}", expectedRemoteSHA: "<the sha the remote branch has now>") — ` + `the lease is required because the branch's history was rewritten (${short(oldHead)} if nothing was pushed since).`
       `Rebased onto ${onto} (${short(ontoSha)}): HEAD ${short(oldHead)} -> ${short(newHead)}, ` + `${toString(onTop)} commit(s) on top. ` + detached + publish
     }
     let tools = currentNode.{{... on Dagger.Committer!}}.withoutRebaseState
     print((progress + [summary]).join("\n"))
     continueWith(llm, tools, result)
+  }
+
+  # Why a history- or remote-changing tool refuses in the read-only role, for
+  # a caller that reaches it anyway (a direct call, not a tool).
+  let readOnlyRefusal(tool: String!): String! {
+    `${tool} is not available in read-only mode: this role reads history and never changes it or a remote.`
   }
 
   # Hand the conversation back with both halves of a tool's result: the
@@ -2205,6 +2218,31 @@ type Committer {
     only push when asked: a push leaves the workspace and publishes to the
     remote. The reading tools re-read the current state on every call, so
     re-run them after making edits.
+  """
+
+  # The read-only role's instructions: only its own six tools, so it is not
+  # taught (and does not pay for) the ones it lacks.
+  let readOnlySystemPrompt: String! = """
+    You have read-only git tools for this workspace's history:
+
+    - `status` — a per-file overview of pending changes (A/M/D/R and line
+      counts; there is no index, so untracked files show as `A`).
+    - `diff` — those changes as a unified patch; scope it with `paths`.
+    - `log` — commits newest first. `paths` finds who last touched a file
+      and why, `grep` searches messages, `full: true` prints bodies, and
+      `base:` lists only the commits HEAD has that a ref lacks.
+    - `show` — one commit in full (message, stats, patch); `against`
+      compares two commits instead.
+    - `fileAt` — a file as it was at a commit, e.g. at a merge base.
+    - `restore` — put selected working-tree files back as they are at a ref
+      (default HEAD); use it to discard your own probe edits when done.
+
+    `log(base:)` and the `from:` argument of `show`, `fileAt` and `restore`
+    take a git ref by address: a git URL with a fragment such as
+    "https://github.com/org/repo#main", or any GitRef address.
+
+    You cannot commit, rewrite history or push: this role reads a change,
+    it does not make one.
   """
 }
 
