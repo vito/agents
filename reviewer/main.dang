@@ -13,8 +13,9 @@
 #    mechanically; with more than one finder, one editor sub-agent merges
 #    findings that describe the same problem and drops the ones not worth the
 #    author's time, saying why. The report opens with a verdict: BLOCK while
-#    an IMPORTANT finding caused by the change is open, else PASS; concerns,
-#    nits, pre-existing findings and decisions are advisory.
+#    an IMPORTANT finding caused by the change is open, INCOMPLETE when a
+#    finder did not answer, else PASS; concerns, nits, pre-existing findings
+#    and decisions are advisory.
 #
 #    A gate converges across rounds without storing anything: the caller
 #    passes the previous round's report and the head it reviewed (`since`).
@@ -165,10 +166,17 @@ type Subject {
   commits: [String!]!
   briefing: String!
   """
-  The head the previous round reviewed, or "" in the first round. When set,
-  patch, files, hunks and commits cover only sinceSha..headSha.
+  Where this round's diff starts when it covers only what changed since
+  the previous round, else "". When set, patch, files, hunks and commits
+  cover only sinceSha..headSha.
   """
   sinceSha: String!
+  """
+  Whether this is a later round with no new commits: the finders recheck
+  the previous findings against the author's answers and report nothing
+  new. The diff is the whole change.
+  """
+  recheck: Boolean!
   """
   This round's number: 1, or one past the previous report's.
   """
@@ -421,13 +429,16 @@ type Reviewer {
   not at head are dropped mechanically; with more than one finder, an editor
   merges what describes the same problem and drops what is not worth the
   author's time. Returns the report, whose first line is the verdict: BLOCK
-  while an IMPORTANT finding caused by the change is open, else PASS.
+  while an IMPORTANT finding caused by the change is open, INCOMPLETE when a
+  finder did not answer, else PASS.
 
   For the next round after the author fixes or answers findings, pass this
   report as `previous` and the head it reviewed as `since` (the author's
-  answers go in the briefing): only since..head is reviewed, previous
-  findings are restated only while they still hold, and past `maxRounds`
-  the gate escalates to a person instead of running.
+  answers go in the briefing): only since..head is reviewed (the whole
+  change when the branch moved onto a newer base; a recheck of the previous
+  findings when there are no new commits), previous findings are restated
+  only while they still hold, and past `maxRounds` the gate escalates to a
+  person instead of running.
   """
   gate(
     source: Workspace!,
@@ -485,14 +496,13 @@ type Reviewer {
     let s = setup.s
     let composedFrom = (setup.finderExp + setup.editorExp).map { e => e.artifact.uri }.uniq
     if (s.files.isEmpty) {
-      if (s.sinceSha != "") {
-        raise `nothing changed since ${shortSha(s.sinceSha)}, so there is nothing to review again`
-      }
       return report(s, Screened(), null, composedFrom, [] :: [String!]!)
     }
 
-    # 1. Find, in parallel, each finder in its own copy of head.
-    let labels = finderLabels(finders)
+    # 1. Find, in parallel, each finder in its own copy of head. A recheck
+    # (answers, no new commits) only restates what still holds: one finder.
+    let count = if (s.recheck) { 1 } else { finders }
+    let labels = finderLabels(count)
     let tasks = labels.map { l => finderTask(angleOf(l), s) }
     let replies = runAgents(s.tip, setup.finderExp, labels.map { l => "finder-" + l }, tasks)
 
@@ -504,12 +514,12 @@ type Reviewer {
       # runs the finders again.
       raise "review: no finder answered, so nothing was reviewed:\n" + screened.dropped.map { d => "- " + d }.join("\n")
     }
-    let editorReply: String = if (screened.kept.isEmpty or finders == 1) {
+    let editorReply: String = if (screened.kept.isEmpty or count == 1) {
       null
     } else {
       runAgents(s.tip, setup.editorExp, ["editor"], [editorTask(s, screened.kept)])[0] ?? ""
     }
-    report(s, screened, editorReply, composedFrom, ranAgents(finders, editorReply != null))
+    report(s, screened, editorReply, composedFrom, ranAgents(count, editorReply != null))
   }
 
   """
@@ -607,7 +617,10 @@ type Reviewer {
 # Everything a review needs to know about its commit range, read once. With
 # `since` (a later round), the diff, files, hunks and commits cover only
 # what changed since that head: since..head, or from where head and since
-# last agreed when since was rewritten away.
+# last agreed when since was rewritten away. Two cases review the whole
+# change instead: the branch moved onto a newer base (rebased or merged
+# with it: since..head would hold the base's own commits), and no commits
+# since the previous round (a recheck against the author's answers).
 let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, briefing: String!, previous: String!, maxRounds: Int!): Subject! {
   if (previous.trimSpace != "" and since == null) {
     raise "review: a later round needs `since`, the head the previous round reviewed, as well as its report"
@@ -620,14 +633,28 @@ let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, brie
   let forkSha = fork.commitSHA rescue {
     e: Error => raise `review: head and base share no history: ${plain(e.message)}`
   }
-  let from = if (since != null) { tip.commonAncestor(other: since) } else { fork }
-  let sinceSha = if (since != null) {
-    from.commitSHA rescue {
+  let sinceSha = ""
+  let recheck = false
+  let deltaFrom: GitRef = null
+  if (since != null) {
+    let anchor = tip.commonAncestor(other: since)
+    let anchorSha = anchor.commitSHA rescue {
       e: Error => raise `review: head and since share no history: ${plain(e.message)}`
     }
-  } else {
-    ""
+    # The fork is in since's history unless the branch moved onto a newer
+    # base after the previous round.
+    let sameBase = (since.commonAncestor(other: fork).commitSHA rescue { e: Error => "" }) == forkSha
+    if (anchorSha == headSha) {
+      if (previous.trimSpace == "") {
+        raise `review: nothing changed since ${shortSha(anchorSha)}, so there is nothing to review again`
+      }
+      recheck = true
+    } else if (sameBase) {
+      sinceSha = anchorSha
+      deltaFrom = anchor
+    }
   }
+  let from = deltaFrom ?? fork
   let changes = tip.targetCommit.changes(against: from.targetCommit)
   let files = changes.diffStats.{{ path }}.map { d => d.path }.filter { p => !p.hasSuffix("/") }
   let patch = changes.asPatch.contents
@@ -648,6 +675,7 @@ let prepare(source: Workspace!, head: GitRef, base: GitRef!, since: GitRef, brie
     commits: log.map { c => shortSha(c.sha) + " " + subject(c.message) },
     briefing: brief,
     sinceSha: sinceSha,
+    recheck: recheck,
     round: nextRound(previous),
     maxRounds: maxRounds,
     previous: previous.trimSpace,
@@ -712,15 +740,20 @@ let shortUri(uri: String!): String! {
   uri.replaceMatches(`^dag://\?[A-Za-z]+=`, with: "").replaceMatches(`^dag://`, with: "").replaceMatches(`\?.*$`, with: "")
 }
 
-# The round's framing for a finder or the editor: empty in the first round;
-# later, what the previous round reviewed and its report.
+# The round's framing for a finder or the editor: empty in a plain first
+# round; later, what this round covers and the previous round's report.
 let roundContext(s: Subject!): String! {
-  if (s.sinceSha == "") {
+  if (s.round == 1 and s.sinceSha == "") {
     return ""
   }
-  let lines: [String!]! = [
-    `This is round ${toString(s.round)} of a review. The whole change is ${s.forkSha}..${s.headSha}; the previous round reviewed it up to ${s.sinceSha}, and the author has since fixed or answered its findings (answers are in the briefing). This round covers only what changed since: ${s.sinceSha}..${s.headSha}, the diff below. Report a new problem only when those changes cause it.`,
-  ]
+  let n = toString(s.round)
+  let lines: [String!]! = if (s.recheck) {
+    [`This is round ${n} of a review. No code changed since the previous round; the author answered its findings in the briefing. Report nothing new: restate a previous finding only when it still holds despite the author's answer.`]
+  } else if (s.sinceSha != "") {
+    [`This is round ${n} of a review. The whole change is ${s.forkSha}..${s.headSha}; the previous round reviewed it up to ${s.sinceSha}, and the author has since fixed or answered its findings (answers are in the briefing). This round covers only what changed since: ${s.sinceSha}..${s.headSha}, the diff below. Report a new problem only when those changes cause it.`]
+  } else {
+    [`This is round ${n} of a review. The branch moved onto a newer base since the previous round, so this round reviews the whole change again; the author has fixed or answered the previous findings (answers are in the briefing).`]
+  }
   if (s.previous != "") {
     lines += [
       "",
@@ -845,7 +878,7 @@ let editorTask(s: Subject!, kept: [Finding!]!): String! {
     "Edit these review findings for the change's author.",
     "",
     `The change under review is the commit range ${s.forkSha}..${s.headSha}. Your workspace is a private copy of head (${s.headSha}); its history includes the merge base.` +
-      (if (s.sinceSha == "") { "" } else { ` This is round ${toString(s.round)}: the finders reviewed only ${s.sinceSha}..${s.headSha}, and a finding that restates one of the previous round's says so.` }),
+      (if (s.round == 1) { "" } else { ` This is round ${toString(s.round)} of the review: a finding that restates one of the previous round's says so.` }),
     "",
     "Commits in the range:",
     s.commits.map { c => "- " + c }.join("\n"),
@@ -1006,6 +1039,8 @@ let screen(s: Subject!, labels: [String!]!, replies: [String!]!): Screened! {
           let where = if (first != null) { `${first.path}:${toString(first.line)}` } else { "(no location)" }
           if (claim == "") {
             dropped += [`${where} (${label}): no claim`]
+          } else if (s.recheck and !s.previousNumbers.contains(r.previous ?? 0)) {
+            dropped += [`${where} (${label}): a new finding in a recheck round, which only restates the previous round's`]
           } else if (cited.isEmpty) {
             dropped += [`${where} (${label}): no location`]
           } else {
@@ -1390,14 +1425,16 @@ let report(s: Subject!, screened: Screened!, editorReply: String, composedFrom: 
   let concerns = current.filter { f => f.severity == "CONCERN" }
   let nits = current.filter { f => f.severity == "NIT" }
 
-  # Only an IMPORTANT finding the change causes blocks; the rest advise.
-  let verdict = if (important.isEmpty) { "PASS" } else { "BLOCK" }
+  # Only an IMPORTANT finding the change causes blocks; the rest advise. A
+  # review a finder did not finish cannot pass: what it would have found,
+  # or restated, is unknown.
+  let verdict = if (!important.isEmpty) { "BLOCK" } else if (!screened.complete) { "INCOMPLETE" } else { "PASS" }
   let lines: [String!]! = [
     verdict + " · " + countLine(important.length, concerns.length, nits.length, preexisting.length, decisions.length),
-    roundLine(s, all),
+    roundLine(s, all, screened.complete),
   ]
   if (!screened.complete) {
-    lines += ["Incomplete: a finder did not answer in full (see below), so findings may be missing. Review again with a different `finders` count to rerun."]
+    lines += ["Incomplete: a finder did not answer in full (see below), so findings may be missing. Run the review again to rerun it."]
   }
   if (edited.note != "") {
     lines += ["Editor: " + edited.note + "."]
@@ -1442,21 +1479,31 @@ let countLine(important: Int!, concerns: Int!, nits: Int!, preexisting: Int!, de
 
 # The round, and in a later round what became of the previous findings:
 # those no finder restated are resolved or answered.
-let roundLine(s: Subject!, findings: [Finding!]!): String! {
+let roundLine(s: Subject!, findings: [Finding!]!, complete: Boolean!): String! {
   let head = `Round ${toString(s.round)} of at most ${toString(s.maxRounds)}`
-  if (s.sinceSha == "") {
+  if (s.round == 1 and s.sinceSha == "") {
     return head + "."
   }
+  let scope = if (s.recheck) {
+    ", rechecking the previous findings against the author's answers (no new commits)."
+  } else if (s.sinceSha != "") {
+    `, reviewing what changed since ${shortSha(s.sinceSha)}.`
+  } else {
+    ", reviewing the whole change again: its base moved since the previous round."
+  }
+  let prior = toString(s.round - 1)
   let restated = findings.map { f => f.previous }
   let settled = s.previousNumbers.filter { n => !restated.contains(n) }
   let fate = if (s.previousNumbers.isEmpty) {
     ""
   } else if (settled.isEmpty) {
-    ` Every finding of round ${toString(s.round - 1)} is still open.`
+    ` Every finding of round ${prior} is still open.`
+  } else if (!complete) {
+    ` Not restated, but unconfirmed because a finder did not answer: ` + settled.map { n => "#" + toString(n) }.join(", ") + "."
   } else {
-    ` Resolved or answered since round ${toString(s.round - 1)}: ` + settled.map { n => "#" + toString(n) }.join(", ") + "."
+    ` Resolved or answered since round ${prior}: ` + settled.map { n => "#" + toString(n) }.join(", ") + "."
   }
-  head + `, reviewing what changed since ${shortSha(s.sinceSha)}.` + fate
+  head + scope + fate
 }
 
 # A section of the report; its entries are numbered from offset + 1.

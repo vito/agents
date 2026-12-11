@@ -5,8 +5,10 @@
 
 # A git fixture: `main`, and `feature`, which adds discount() on top of
 # calc.py (so a pre-existing eval sits far from the change) and edits two
-# lines of notes.txt.
-let reviewerFixture: {{main: GitRef!, feature: GitRef!}}! {
+# lines of notes.txt. For later review rounds: `main2`, main with an
+# upstream commit, and `rebased`, feature rebased onto main2 with one more
+# commit.
+let reviewerFixture: {{main: GitRef!, feature: GitRef!, main2: GitRef!, rebased: GitRef!}}! {
   let repo = container
     .from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "git"])
@@ -14,7 +16,7 @@ let reviewerFixture: {{main: GitRef!, feature: GitRef!}}! {
     .withExec(["sh", "-eu", "-c", reviewerFixtureScript])
     .directory("/repo")
     .asGit
-  {{main: repo.branch("main"), feature: repo.branch("feature")}}
+  {{main: repo.branch("main"), feature: repo.branch("feature"), main2: repo.branch("main2"), rebased: repo.branch("rebased")}}
 }
 
 let reviewerFixtureScript: String! = """
@@ -32,6 +34,15 @@ let reviewerFixtureScript: String! = """
   mv calc.new calc.py
   sed -i -e '2s/.*/++ plus/' -e '25s/.*/changed/' notes.txt
   git commit -q -am 'calc: add discount'
+  git checkout -q -b main2 main
+  printf '%s\n' 'upstream' > upstream.txt
+  git add upstream.txt
+  git commit -q -m 'upstream: add a file'
+  git checkout -q -b rebased feature
+  git rebase -q main2
+  printf '%s\n' 'extra' > extra.txt
+  git add extra.txt
+  git commit -q -m 'extra: add a file'
 """
 
 # One finding as a finder reports it, and one of its locations.
@@ -277,6 +288,56 @@ let checkReviewerReport: String! {
   assert("a restated finding says it is still open and under which number") { second.contains("still open from round 1 (#1) · found by general") }
   assert("a number the previous report never gave is ignored") { !second.contains("(#7)") }
   assert("a later round's footer names the range it reviewed") { second.contains("Reviewed " + since + "..") }
+
+  # A finder that did not answer leaves the round INCOMPLETE, never PASS,
+  # and what it did not restate unconfirmed rather than resolved.
+  let partialRound = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    since: fx.main,
+    previous: previous,
+    finderReplies: ["REVIEWER SUB-AGENT FAILED: out of tokens", "{\"findings\": []}"],
+  ).split("\n")
+  assert("a later round with a failed finder is incomplete, not a pass") { (partialRound[0] ?? "") == "INCOMPLETE · Nothing to fix." }
+  assert("previous findings a failed round did not restate are unconfirmed") { (partialRound[1] ?? "").hasSuffix(" Not restated, but unconfirmed because a finder did not answer: #1, #2.") }
+
+  # Answers without commits: a recheck of the previous findings over the
+  # whole change, where a new finding is dropped.
+  let recheck = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    since: fx.feature,
+    previous: previous,
+    briefing: "#2: notes.txt is regenerated, so its numbering is intended",
+    finderReplies: [reviewerFindings([
+      reviewerFinding("IMPORTANT", reviewerDiscountClaim, [reviewerAt("calc.py", 2, "rate = percent / 10")], "\"fix\": \"divide by 100\", \"previous\": 1"),
+      reviewerFinding("NIT", "line 25 lost its number", [reviewerAt("notes.txt", 25, "changed")], "\"fix\": \"renumber it\""),
+    ])],
+  )
+  let recheckLines = recheck.split("\n")
+  assert("a recheck keeps an open finding blocking and drops a new one") { (recheckLines[0] ?? "") == "BLOCK · 1 important" and recheck.contains("a new finding in a recheck round") }
+  assert("a recheck says so and what the answers settled") {
+    (recheckLines[1] ?? "") == "Round 2 of at most 3, rechecking the previous findings against the author's answers (no new commits). Resolved or answered since round 1: #2."
+  }
+  let idle = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, since: fx.feature, finderReplies: ["{\"findings\": []}"]) rescue { e: Error => "error: " + e.message }
+  assert("since at head with no previous report has nothing to review") { idle.contains("nothing changed since") }
+
+  # The branch moved onto a newer base: the round reviews the whole change
+  # against the new base, not since..head with the base's own commits.
+  let moved = reviewer.tally(
+    source: fx.rebased.asWorkspace,
+    head: fx.rebased,
+    base: fx.main2,
+    since: fx.feature,
+    previous: previous,
+    finderReplies: ["{\"findings\": []}"],
+  )
+  assert("a round after the base moved reviews the whole change again") {
+    (moved.split("\n")[1] ?? "") == "Round 2 of at most 3, reviewing the whole change again: its base moved since the previous round. Resolved or answered since round 1: #1, #2."
+  }
+  assert("the base's own commits stay out of that round") { moved.contains("(2 commits, 3 files changed)") }
 
   # A later round needs the head the previous one reviewed.
   let unanchored = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, previous: previous, finderReplies: ["{\"findings\": []}"]) rescue { e: Error => "error: " + e.message }
