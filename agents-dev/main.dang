@@ -289,6 +289,12 @@ type AgentsDev {
     null
   }
 
+  """Check Jev requests without network calls: the payload as built, the builder's refusals, decoding responses, and send without a key."""
+  jevRequests: Void @check {
+    print(checkJevRequests)
+    null
+  }
+
   """Check the reviewer eval's scorecard arithmetic on canned judge replies, and validate every eval case, without model calls."""
   reviewerEvalScoring(source: Workspace!): Void @check {
     print(checkReviewerEvalScoring(source))
