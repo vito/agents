@@ -337,7 +337,7 @@ type Contributor {
     # Read-only mode is an ALLOWLIST, not a longer denylist: a verb gh adds
     # later stays refused until someone decides it only reads.
     if (readOnlyMode and !ghReadOnlyAllowed(cmd, sub, args, flagBeforeCmd, flagBeforeSub)) {
-      raise `gh ${args.join(" ")} is not available in read-only mode: ` + "only read verbs run here (view/list/diff/checks/status, search, and `api` GET requests without graphql). Nothing in this role may change GitHub."
+      raise `gh ${args.join(" ")} is not available in read-only mode: ` + "Contributor only runs read verbs (view/list/diff/checks/status, search, and `api` GET requests without graphql)."
     }
 
     if (["auth", "config", "secret", "ssh-key", "gpg-key", "extension", "extensions", "ext", "alias", "codespace", "cs"].contains(cmd)) {
@@ -1550,7 +1550,7 @@ type Contributor {
   }
 
   let readOnlyError(tool: String!): String! {
-    `${tool} is not available in read-only mode: this role must not change anything on GitHub or any other remote.`
+    `${tool} is not available in read-only mode: Contributor cannot change GitHub or other remotes.`
   }
 
   # Adopt the target's agents onto a conversation switched to it, in one
@@ -1699,10 +1699,10 @@ type Contributor {
     attaches another repository's checkout under mnt/<name>; `checkout`
     switches this conversation to another repository.
 
-    Nothing you do here may change GitHub or any other remote: there is no
-    tool to comment, edit, push, merge, close or create anything, and `gh`
-    refuses every write verb. Local edits in your workspace are fine and stay
-    there. Report what you find in your reply instead of publishing it.
+    Read-only mode applies only to Contributor. Its tools cannot change
+    GitHub or other remotes, and `gh` refuses every write verb. If another
+    toolset provides a write tool, such as Committer's `push`, follow that
+    toolset's instructions.
   """
 
   # Instructions for the agent holding these tools.
