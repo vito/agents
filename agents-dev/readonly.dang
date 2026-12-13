@@ -53,6 +53,14 @@ let testContributorReadonly(source: Workspace!): String! {
   assert { prompts.any { t => t.contains("READ-ONLY GitHub tools") } }
   assert { !prompts.any { t => t.contains("`comment` and\n`updateComment` post") } }
 
+  # A builder can publish with Committer while Contributor stays read-only.
+  let builder = ro.compose(expertise: expertiseAt(source, "dag://committer/agent"))
+  let builderNames = composedToolNames(builder, bare)
+  assert("only Committer supplies a push tool") { builderNames.contains("push") and !builderNames.contains("pushBranch") }
+  assert("Contributor scopes its read-only instructions to its own tools") {
+    systemTexts(builder).any { t => t.contains("READ-ONLY GitHub tools") and t.contains("only to Contributor") }
+  }
+
   # Sticky: composing the full agent onto a read-only conversation (what an
   # editor install or a checkout adoption does) adds no write tool, and a
   # reload — which reruns every recorded contributor entry — keeps it so.
