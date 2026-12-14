@@ -5,8 +5,10 @@
 
 # A git fixture: `main`, and `feature`, which adds discount() on top of
 # calc.py (so a pre-existing eval sits far from the change) and edits two
-# lines of notes.txt.
-let reviewerFixture: {{main: GitRef!, feature: GitRef!}}! {
+# lines of notes.txt. For later review rounds: `main2`, main with an
+# upstream commit, and `rebased`, feature rebased onto main2 with one more
+# commit.
+let reviewerFixture: {{main: GitRef!, feature: GitRef!, main2: GitRef!, rebased: GitRef!}}! {
   let repo = container
     .from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "git"])
@@ -14,7 +16,7 @@ let reviewerFixture: {{main: GitRef!, feature: GitRef!}}! {
     .withExec(["sh", "-eu", "-c", reviewerFixtureScript])
     .directory("/repo")
     .asGit
-  {{main: repo.branch("main"), feature: repo.branch("feature")}}
+  {{main: repo.branch("main"), feature: repo.branch("feature"), main2: repo.branch("main2"), rebased: repo.branch("rebased")}}
 }
 
 let reviewerFixtureScript: String! = """
@@ -32,6 +34,15 @@ let reviewerFixtureScript: String! = """
   mv calc.new calc.py
   sed -i -e '2s/.*/++ plus/' -e '25s/.*/changed/' notes.txt
   git commit -q -am 'calc: add discount'
+  git checkout -q -b main2 main
+  printf '%s\n' 'upstream' > upstream.txt
+  git add upstream.txt
+  git commit -q -m 'upstream: add a file'
+  git checkout -q -b rebased feature
+  git rebase -q main2
+  printf '%s\n' 'extra' > extra.txt
+  git add extra.txt
+  git commit -q -m 'extra: add a file'
 """
 
 # One finding as a finder reports it, and one of its locations.
@@ -108,12 +119,13 @@ let checkReviewerReport: String! {
     editorReply: "```json\n" + editor + "\n```",
   )
   let lines = report.split("\n")
-  assert("the headline counts each section") { (lines[0] ?? "") == "1 important, 1 concern, 1 nit, 1 pre-existing, 1 decision to record" }
-  assert("the report flags a finder that did not answer") { (lines[1] ?? "").hasPrefix("Incomplete: a finder did not answer") }
+  assert("the headline gives the verdict and counts each section") { (lines[0] ?? "") == "BLOCK · 1 important, 1 concern, 1 nit, 1 pre-existing, 1 decision to record" }
+  assert("the second line names the round and its cap") { (lines[1] ?? "") == "Round 1 of at most 3." }
+  assert("the report flags a finder that did not answer") { (lines[2] ?? "").hasPrefix("Incomplete: a finder did not answer") }
   # The merged problem: the lead's claim, stake, quote, reproduction and
   # fix, the other member's location, both finders.
   assert("the merged problem shows the lead's details and both locations and finders") {
-    report.contains("\n\nIMPORTANT:\n- calc.py:2 — " + reviewerDiscountClaim + "\n" +
+    report.contains("\n\nIMPORTANT:\n- #1 calc.py:2 — " + reviewerDiscountClaim + "\n" +
       "  worth it: every discount is wrong\n" +
       "      rate = percent / 10\n" +
       "  reproduced: ran discount(100, 50) and got -400\n" +
@@ -121,20 +133,20 @@ let checkReviewerReport: String! {
       "  also at calc.py:3 · found by general, behavior\n")
   }
   assert("a foundational concern says the approach is at risk") {
-    report.contains("\n\nCONCERN:\n- calc.py:3 — " + reviewerShapeClaim + "\n" +
+    report.contains("\n\nCONCERN:\n- #2 calc.py:3 — " + reviewerShapeClaim + "\n" +
       "      return total - total * rate\n" +
       "  no clear fix, the approach is at risk: the signature is public; tiers need a different shape before release\n" +
       "  found by behavior\n")
   }
   # A nit: no stake or quote; "not run" is no reproduction.
   assert("a nit outside the hunks caused by the change goes on the conversation") {
-    report.contains("\n\nNIT:\n- notes.txt:10 — " + reviewerStaleClaim + "\n" +
+    report.contains("\n\nNIT:\n- #3 notes.txt:10 — " + reviewerStaleClaim + "\n" +
       "  fix: renumber it\n" +
       "  outside the hunks but caused by the change: post it on the conversation · found by general\n")
   }
-  assert("a finding not caused by the change is pre-existing") { report.contains("\n\nPRE-EXISTING (outside the hunks, not caused by the change):\n- calc.py:18 — " + reviewerEvalClaim + "\n") }
+  assert("a finding not caused by the change is pre-existing") { report.contains("\n\nPRE-EXISTING (outside the hunks, not caused by the change):\n- #4 calc.py:18 — " + reviewerEvalClaim + "\n") }
   assert("a decision to record shows what to record") {
-    report.contains("\n\nDECISIONS TO RECORD (defensible choices, not defects):\n- calc.py:1 — " + reviewerDecisionClaim + "\n" +
+    report.contains("\n\nDECISIONS TO RECORD (defensible choices, not defects):\n- #5 calc.py:1 — " + reviewerDecisionClaim + "\n" +
       "  record: record in CLAUDE.md that percent is a plain number\n" +
       "  found by behavior\n")
   }
@@ -160,7 +172,55 @@ let checkReviewerReport: String! {
       "- finder \"general-2\" failed: boom")
   }
   # No state, no votes, no caps.
-  assert("the report has no fingerprints, votes or editor note") { !report.contains("fingerprint") and !report.contains("votes") and !report.contains("Editor:") }
+  assert("the report has no fingerprints, votes or editor note") { !report.contains("fingerprint") and !report.contains("votes") and !report.contains("Triage:") }
+
+  # Jev's triage in place of the editor, on the same findings (numbered from
+  # 0 in the order they held: general's discount, eval and stale notes, then
+  # behavior's negative total, decision, speculation and shape). Answers it
+  # does not give count as no.
+  let jevAnswers = "{\"model\": \"jev-1.14.0\", \"answers\": {" +
+    "\"same_0_3\": {\"type\": \"noul\", \"noul\": 0.92}, \"same_0_5\": {\"type\": \"noul\", \"noul\": 0.82}, " +
+    "\"reproduced_0\": {\"type\": \"noul\", \"noul\": 0.92}, \"speculative_5\": {\"type\": \"noul\", \"noul\": 0.89}, " +
+    "\"taste_2\": {\"type\": \"noul\", \"noul\": 0.6}, \"speculative_6\": {\"type\": \"noul\", \"noul\": 0.77}}}"
+  let triaged = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    finderReplies: [general, behavior, "Looks good to me!", "REVIEWER SUB-AGENT FAILED: boom"],
+    triageResponse: jevAnswers,
+  )
+  assert("the triage reaches the editor's counts") { (triaged.split("\n")[0] ?? "") == "BLOCK · 1 important, 1 concern, 1 nit, 1 pre-existing, 1 decision to record" }
+  assert("the triage merges a duplicate under the reproduced member") {
+    triaged.contains("IMPORTANT:\n- #1 calc.py:2 — " + reviewerDiscountClaim + "\n") and triaged.contains("also at calc.py:3 · found by general, behavior\n")
+  }
+  assert("the triage drops speculation, with Jev's confidence, before merging it") {
+    triaged.contains("Dropped by Jev's triage (1):\n- calc.py:2 — " + reviewerSpeculativeClaim + " (behavior): speculative: it needs a future caller or change (Jev: 89%)")
+  }
+  assert("an unsettled answer keeps the finding") { triaged.contains("- #3 notes.txt:10 — " + reviewerStaleClaim) }
+  # Live, Jev called the shape concern 77% speculative; its finder argued a
+  # one-way door, which is the point of raising it.
+  assert("a foundational finding is never dropped as speculative") { triaged.contains("CONCERN:\n- #2 calc.py:3 — " + reviewerShapeClaim) }
+  assert("the footer names the triage") { triaged.contains(" with 4 finders and Jev's triage; composed from") }
+  # A response that is not the answers (an outage page, say) fails the
+  # triage, not the review.
+  let outage = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: [general], triageResponse: "<html>502</html>")
+  assert("a failed triage reports the findings unedited and says why") {
+    (outage.split("\n")[0] ?? "") == "BLOCK · 1 important, 1 nit, 1 pre-existing" and outage.contains("Triage: Jev's triage failed, so nothing was merged or dropped: jev: the response is not the answers JSON")
+  }
+
+  # What the triage asks: four questions per finding, one per pair, about
+  # the briefing and the findings as state.
+  let payload: {{
+    state: {{briefing: String!, findings: [{{claim: String!, location: String!, reproduction: String!}}!]!}}!,
+    questions: Map[{{type: String!, instructions: String!}}!]!,
+  }}! = JSON.decode(reviewer.triagePayload(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: [general, behavior]))
+  let first = payload.state.findings[0] ?? {{claim: "", location: "", reproduction: ""}}
+  assert("the triage sends the findings that held, with their locations and reproductions") {
+    payload.state.findings.length == 7 and first.location == "calc.py:2" and first.reproduction == "ran discount(100, 50) and got -400"
+  }
+  assert("the triage asks four questions per finding and one per pair") { payload.questions.keys.length == 4 * 7 + 21 and payload.questions.keys.contains("same_5_6") and payload.questions.keys.contains("decided_6") }
+  let pair = payload.questions["same_0_3"] ?? {{type: "", instructions: ""}}
+  assert("each question names the part of the state it is about") { pair.instructions.contains("`findings[0].claim` and `findings[3].claim`") }
 
   # The editor can file a finding as a decision to record; a finding it
   # does not rule on is shown unedited, and the report says so. A location
@@ -175,16 +235,16 @@ let checkReviewerReport: String! {
     ])],
     editorReply: "{\"problems\": [{\"findings\": [1], \"lead\": 1, \"severity\": \"CONCERN\", \"decision\": \"record in CLAUDE.md that percent is a whole number\"}]}",
   )
-  assert("the headline counts the editor's decision and the unruled nit") { (partial.split("\n")[0] ?? "") == "1 nit, 1 decision to record" }
-  assert("the report says a finding the editor skipped is shown unedited") { (partial.split("\n")[1] ?? "") == "Editor: the editor did not rule on 1 finding, shown unedited." }
+  assert("the headline counts the editor's decision and the unruled nit, which do not block") { (partial.split("\n")[0] ?? "") == "PASS · 1 nit, 1 decision to record" }
+  assert("the report says a finding the editor skipped is shown unedited") { (partial.split("\n")[2] ?? "") == "Triage: the editor did not rule on 1 finding, shown unedited." }
   assert("the editor's decision is recorded and a location not found at head is named") {
-    partial.contains("- calc.py:2 — " + reviewerDecisionClaim + "\n" +
+    partial.contains("- #2 calc.py:2 — " + reviewerDecisionClaim + "\n" +
       "  record: record in CLAUDE.md that percent is a whole number\n" +
       "  cited but not found at head: calc.py:99 (line does not exist at head (calc.py has 18 lines)) · found by general")
   }
   # An added "++ plus" line reads "+++ plus" in the diff; it is content, so
   # the later hunk at line 25 still belongs to notes.txt.
-  assert("an added line starting with ++ does not end the file's diff") { partial.contains("NIT:\n- notes.txt:25 — line 25 lost its number\n  fix: renumber it\n  found by general") }
+  assert("an added line starting with ++ does not end the file's diff") { partial.contains("NIT:\n- #1 notes.txt:25 — line 25 lost its number\n  fix: renumber it\n  found by general") }
 
   # An editor that fails or answers in prose changes nothing, and says so.
   let two = [reviewerFindings([
@@ -192,9 +252,9 @@ let checkReviewerReport: String! {
     reviewerFinding("NIT", reviewerStaleClaim, [reviewerAt("notes.txt", 10, "line 10")], "\"fix\": \"renumber it\", \"causedByChange\": true"),
   ])]
   let prose = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: two, editorReply: "Both look fine to me.")
-  assert("an editor answering in prose changes nothing and says so") { (prose.split("\n")[0] ?? "") == "2 nits" and prose.contains("Editor: the editor replied without the JSON, so nothing was merged or dropped.") }
+  assert("an editor answering in prose changes nothing and says so") { (prose.split("\n")[0] ?? "") == "PASS · 2 nits" and prose.contains("Triage: the editor replied without the JSON, so nothing was merged or dropped.") }
   let failed = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, finderReplies: two, editorReply: "REVIEWER SUB-AGENT FAILED: out of tokens")
-  assert("a failed editor changes nothing and says why") { (failed.split("\n")[0] ?? "") == "2 nits" and failed.contains("Editor: the editor failed, so nothing was merged or dropped: out of tokens.") }
+  assert("a failed editor changes nothing and says why") { (failed.split("\n")[0] ?? "") == "PASS · 2 nits" and failed.contains("Triage: the editor failed, so nothing was merged or dropped: out of tokens.") }
 
   # Nothing found: no editor runs, whatever reply is canned.
   let none = reviewer.tally(
@@ -204,7 +264,7 @@ let checkReviewerReport: String! {
     finderReplies: ["```json\n{\"findings\": []}\n```"],
     editorReply: "{\"problems\": [], \"dropped\": []}",
   )
-  assert("no findings means nothing to fix and no editor") { (none.split("\n")[0] ?? "") == "Nothing to fix." and none.contains(" with 1 finder; composed from") and !none.contains("Incomplete") }
+  assert("no findings means a pass with nothing to fix and no editor") { (none.split("\n")[0] ?? "") == "PASS · Nothing to fix." and none.contains(" with 1 finder; composed from") and !none.contains("Incomplete") }
 
   # A reply that does not fit the shape is no answer.
   let sloppy = reviewer.tally(
@@ -213,7 +273,7 @@ let checkReviewerReport: String! {
     base: fx.main,
     finderReplies: ["{\"error\": \"timed out\"}"],
   )
-  assert("a reply that does not fit the shape counts as no answer") { (sloppy.split("\n")[1] ?? "").hasPrefix("Incomplete") and sloppy.contains("finder \"general\" replied without readable findings JSON") }
+  assert("a reply that does not fit the shape counts as no answer") { (sloppy.split("\n")[2] ?? "").hasPrefix("Incomplete") and sloppy.contains("finder \"general\" replied without readable findings JSON") }
 
   # A mistyped optional field loses only itself: a line as text still
   # reads ("25-27" is line 25), a causedByChange that is not a boolean is
@@ -226,7 +286,7 @@ let checkReviewerReport: String! {
       "[{\"severity\": \"NIT\", \"claim\": \"line 25 lost its number\", \"fix\": \"renumber it\", \"causedByChange\": \"yes\", \"locations\": [{\"path\": \"notes.txt\", \"line\": \"25-27\", \"evidence\": \"changed\"}]}]",
     ],
   )
-  assert("a mistyped optional field loses only itself") { (lenient.split("\n")[0] ?? "") == "1 nit" and lenient.contains("- notes.txt:25 — line 25 lost its number") and !lenient.contains("Incomplete") }
+  assert("a mistyped optional field loses only itself") { (lenient.split("\n")[0] ?? "") == "PASS · 1 nit" and lenient.contains("- #1 notes.txt:25 — line 25 lost its number") and !lenient.contains("Incomplete") }
 
   # A merged problem is anchored in the hunks whichever member leads, and
   # the editor's say on causedByChange wins over the finder's.
@@ -241,15 +301,108 @@ let checkReviewerReport: String! {
     ])],
     editorReply: "{\"problems\": [{\"findings\": [1, 2], \"lead\": 2, \"severity\": \"IMPORTANT\"}, {\"findings\": [3], \"lead\": 3, \"severity\": \"CONCERN\", \"causedByChange\": false}]}",
   )
-  assert("the headline counts the merged problem and the editor's pre-existing call") { (anchoring.split("\n")[0] ?? "") == "1 important, 1 pre-existing" }
+  assert("the headline counts the merged problem and the editor's pre-existing call") { (anchoring.split("\n")[0] ?? "") == "BLOCK · 1 important, 1 pre-existing" }
   assert("a merged problem is anchored in the hunks whichever member leads") {
-    anchoring.contains("IMPORTANT:\n- calc.py:2 — an item without a price raises AttributeError\n" +
+    anchoring.contains("IMPORTANT:\n- #1 calc.py:2 — an item without a price raises AttributeError\n" +
       "      rate = percent / 10\n" +
       "  reproduced: total([object()]) raised\n" +
       "  fix: default the price\n" +
       "  also at calc.py:8 · found by general\n")
   }
-  assert("a problem the editor says the change did not cause is pre-existing") { anchoring.contains("PRE-EXISTING (outside the hunks, not caused by the change):\n- calc.py:18 — " + reviewerEvalClaim) }
+  assert("a problem the editor says the change did not cause is pre-existing") { anchoring.contains("PRE-EXISTING (outside the hunks, not caused by the change):\n- #2 calc.py:18 — " + reviewerEvalClaim) }
+
+  # A later round: what changed since the head the previous round reviewed,
+  # with that round's report. A restated finding keeps blocking and names
+  # its old number; the previous findings nobody restated are resolved or
+  # answered; a number the previous report never gave is ignored.
+  let since = fx.main.commitSHA.split("").takeFirst(7).join("")
+  let previous = "BLOCK · 1 important, 1 nit\nRound 1 of at most 3.\n\nIMPORTANT:\n- #1 calc.py:2 — " + reviewerDiscountClaim + "\n  fix: divide by 100\n\nNIT:\n- #2 notes.txt:10 — " + reviewerStaleClaim + "\n  fix: renumber it"
+  let second = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    since: fx.main,
+    previous: previous,
+    finderReplies: [reviewerFindings([
+      reviewerFinding("IMPORTANT", reviewerDiscountClaim, [reviewerAt("calc.py", 2, "rate = percent / 10")], "\"fix\": \"divide by 100\", \"previous\": 1"),
+      reviewerFinding("NIT", "line 25 lost its number", [reviewerAt("notes.txt", 25, "changed")], "\"fix\": \"renumber it\", \"previous\": 7"),
+    ])],
+  )
+  let secondLines = second.split("\n")
+  assert("a restated important finding still blocks") { (secondLines[0] ?? "") == "BLOCK · 1 important, 1 nit" }
+  assert("a later round names its number, what it reviewed and what was settled") {
+    (secondLines[1] ?? "") == "Round 2 of at most 3, reviewing what changed since " + since + ". Resolved or answered since round 1: #2."
+  }
+  assert("a restated finding says it is still open and under which number") { second.contains("still open from round 1 (#1) · found by general") }
+  assert("a number the previous report never gave is ignored") { !second.contains("(#7)") }
+  assert("a later round's footer names the range it reviewed") { second.contains("Reviewed " + since + "..") }
+
+  # A finder that did not answer leaves the round INCOMPLETE, never PASS,
+  # and what it did not restate unconfirmed rather than resolved.
+  let partialRound = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    since: fx.main,
+    previous: previous,
+    finderReplies: ["REVIEWER SUB-AGENT FAILED: out of tokens", "{\"findings\": []}"],
+  ).split("\n")
+  assert("a later round with a failed finder is incomplete, not a pass") { (partialRound[0] ?? "") == "INCOMPLETE · Nothing to fix." }
+  assert("previous findings a failed round did not restate are unconfirmed") { (partialRound[1] ?? "").hasSuffix(" Not restated, but unconfirmed because a finder did not answer: #1, #2.") }
+
+  # Answers without commits: a recheck of the previous findings over the
+  # whole change, where a new finding is dropped.
+  let recheck = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    since: fx.feature,
+    previous: previous,
+    briefing: "#2: notes.txt is regenerated, so its numbering is intended",
+    finderReplies: [reviewerFindings([
+      reviewerFinding("IMPORTANT", reviewerDiscountClaim, [reviewerAt("calc.py", 2, "rate = percent / 10")], "\"fix\": \"divide by 100\", \"previous\": 1"),
+      reviewerFinding("NIT", "line 25 lost its number", [reviewerAt("notes.txt", 25, "changed")], "\"fix\": \"renumber it\""),
+    ])],
+  )
+  let recheckLines = recheck.split("\n")
+  assert("a recheck keeps an open finding blocking and drops a new one") { (recheckLines[0] ?? "") == "BLOCK · 1 important" and recheck.contains("a new finding in a recheck round") }
+  assert("a recheck says so and what the answers settled") {
+    (recheckLines[1] ?? "") == "Round 2 of at most 3, rechecking the previous findings against the author's answers (no new commits). Resolved or answered since round 1: #2."
+  }
+  let idle = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, since: fx.feature, finderReplies: ["{\"findings\": []}"]) rescue { e: Error => "error: " + e.message }
+  assert("since at head with no previous report has nothing to review") { idle.contains("nothing changed since") }
+
+  # The branch moved onto a newer base: the round reviews the whole change
+  # against the new base, not since..head with the base's own commits.
+  let moved = reviewer.tally(
+    source: fx.rebased.asWorkspace,
+    head: fx.rebased,
+    base: fx.main2,
+    since: fx.feature,
+    previous: previous,
+    finderReplies: ["{\"findings\": []}"],
+  )
+  assert("a round after the base moved reviews the whole change again") {
+    (moved.split("\n")[1] ?? "") == "Round 2 of at most 3, reviewing the whole change again: its base moved since the previous round. Resolved or answered since round 1: #1, #2."
+  }
+  assert("the base's own commits stay out of that round") { moved.contains("(2 commits, 3 files changed)") }
+
+  # A later round needs the head the previous one reviewed.
+  let unanchored = reviewer.tally(source: fx.feature.asWorkspace, head: fx.feature, base: fx.main, previous: previous, finderReplies: ["{\"findings\": []}"]) rescue { e: Error => "error: " + e.message }
+  assert("a previous report without since is refused") { unanchored.contains("needs `since`") }
+
+  # Past the cap, nothing runs: the gate escalates and hands the last report on.
+  let capped = reviewer.tally(
+    source: fx.feature.asWorkspace,
+    head: fx.feature,
+    base: fx.main,
+    since: fx.main,
+    previous: previous.replace("Round 1 of at most 3.", "Round 3 of at most 3."),
+    finderReplies: ["not even JSON"],
+  )
+  assert("past the round cap the gate escalates with the previous report") {
+    capped.hasPrefix("ESCALATE · round 4 would pass the cap of 3 rounds\n") and capped.contains("- #1 calc.py:2 — " + reviewerDiscountClaim)
+  }
   "Reviewer report checks passed."
 }
 
@@ -257,13 +410,26 @@ let checkReviewerComposition(source: Workspace!): String! {
   # Default composition picks the reviewer's agent, never its roles.
   let defaults = source.artifacts.filterTypes(types: ["Expertise"]).filterPathPattern(pattern: "reviewer/**").items.{{ uri }}.map { a => a.uri }
   assert("default composition picks the reviewer's agent") { defaults.any { u => u.contains("reviewer/agent") } }
-  assert("default composition never picks the finder or editor roles") { !defaults.any { u => u.contains("reviewer/finder") or u.contains("reviewer/editor") } }
+  assert("default composition never picks the quick, finder or editor roles") { !defaults.any { u => u.contains("reviewer/quick") or u.contains("reviewer/finder") or u.contains("reviewer/editor") } }
+
+  # The gate composes by address in the workspace it runs in: the read-only
+  # roles, the editor where configured, named modules, then the role.
+  let gated = reviewer.gateExpertise(source: source, role: "finder").{{ artifact.{{ uri }} }}.map { e => e.artifact.uri }
+  assert("the gate's finders get the read-only committer and contributor first and the finder role last") {
+    (gated[0] ?? "").contains("committer/readonly") and (gated[1] ?? "").contains("contributor/readonly") and (gated[gated.length - 1] ?? "").contains("reviewer/finder")
+  }
+  assert("the gate's finders get nothing else unless named") { !gated.any { u => u.contains("staff/") or u.contains("browser/") or u.contains("reviewer/agent") } }
+  let gatedNamed = reviewer.gateExpertise(source: source, role: "editor", tools: ["browser"]).{{ artifact.{{ uri }} }}.map { e => e.artifact.uri }
+  assert("the gate adds a named module before the role") { gatedNamed.any { u => u.contains("browser/agent") } and (gatedNamed[gatedNamed.length - 1] ?? "").contains("reviewer/editor") }
+  let unknown = reviewer.gateExpertise(source: source, role: "finder", tools: ["no-such-module"]).{{ id }}.length rescue { e: Error => -1 }
+  assert("the gate refuses a named module the workspace lacks") { unknown == -1 }
 
   let chief = llm.withWorkspace(source).spawn(
     name: "reviewer-composition-chief",
     expertise: expertiseAt(source, "dag://committer/agent")
       + expertiseAt(source, "dag://contributor/agent")
       + expertiseAt(source, "dag://staff/agent")
+      + expertiseAt(source, "dag://browser/agent")
       + expertiseAt(source, "dag://reviewer/agent"),
   )
   let picked = reviewer.subagentExpertise(caller: chief, role: "finder").{{ id, artifact.{{ uri }} }}
@@ -271,19 +437,29 @@ let checkReviewerComposition(source: Workspace!): String! {
   let editors = reviewer.subagentExpertise(caller: chief, role: "editor").{{ artifact.{{ uri }} }}.map { e => e.artifact.uri }
   let finder = llm.withWorkspace(source).spawn(name: "reviewer-composition-finder", expertise: selected);
   {
-    # Staff and reviewer are gone; contributor and committer are read-only.
+    # Staff, reviewer and the unnamed browser are gone; contributor and
+    # committer are read-only.
     let uris = picked.map { e => e.artifact.uri }
     assert("finders get three expertise entries") { uris.length == 3 }
     assert("finders get the read-only committer and contributor and the finder role") { (uris[0] ?? "").contains("committer/readonly") and (uris[1] ?? "").contains("contributor/readonly") and (uris[2] ?? "").contains("reviewer/finder") }
     assert("editors get three entries ending in the editor role") { editors.length == 3 and (editors[2] ?? "").contains("reviewer/editor") }
+    let quick = reviewer.subagentExpertise(caller: chief, role: "quick").{{ artifact.{{ uri }} }}.map { e => e.artifact.uri }
+    assert("the quick reviewer leaves out a module nobody named") { quick.length == 3 and (quick[2] ?? "").contains("reviewer/quick") and !quick.any { u => u.contains("browser/") } }
+    # A module named by its tools' prefix, in any spelling, comes along.
+    let named = reviewer.subagentExpertise(caller: chief, role: "quick", tools: ["Browser_"]).{{ artifact.{{ uri }} }}.map { e => e.artifact.uri }
+    assert("a named module comes along, before the role") { named.length == 4 and (named[2] ?? "").contains("browser/agent") and (named[3] ?? "").contains("reviewer/quick") }
+    # An empty range starts no reviewer (and so calls no model).
+    let fx = reviewerFixture
+    let empty = reviewer.review(caller: chief, source: fx.main.asWorkspace, head: fx.main, base: fx.main)
+    assert("a quick review of an empty range starts nothing") { empty.hasPrefix("Nothing to review: ") and empty.contains("(0 commits, 0 files changed)") }
 
     let conversation = finder.snapshot.sync
     assert("the finder's conversation records the picked expertise") { recordedUris(conversation) == uris }
     let names = composedToolNames(conversation, llm.withWorkspace(source))
-    ["gh", "reviewComments", "checkout", "commit", "cherryPick", "diff"].each { n =>
+    ["gh", "reviewComments", "checkout", "diff", "log", "fileAt", "restore"].each { n =>
       assert(`the finder has ${n}`) { names.any { t => t == n or t.hasSuffix("_" + n) } }
     }
-    ["push", "comment", "updateComment", "pushBranch", "gistSync", "review", "spawn", "sendTo", "askChief"].each { n =>
+    ["push", "commit", "reset", "rebase", "cherryPick", "comment", "updateComment", "pushBranch", "gistSync", "review", "spawn", "sendTo", "askChief"].each { n =>
       assert(`the finder lacks ${n}`) { !names.any { t => t == n or t.hasSuffix("_" + n) } }
     }
     let prompts = systemTexts(conversation)
@@ -328,7 +504,7 @@ let checkReviewerComposition(source: Workspace!): String! {
 }
 
 let checkReviewerTools(source: Workspace!): String! {
-  let plumbing = ["finder", "editor", "subagentExpertise", "tally", "agent"]
+  let plumbing = ["quick", "finder", "editor", "subagentExpertise", "gateExpertise", "gate", "tally", "agent"]
   # review takes the calling agent, which only an owning agent supplies.
   let unowned = composedToolNames(reviewer.agent(llm.withWorkspace(source)), llm.withWorkspace(source))
   assert("an unowned reviewer agent does not offer review") { !unowned.contains("review") }
@@ -340,6 +516,8 @@ let checkReviewerTools(source: Workspace!): String! {
   plumbing.each { n =>
     assert(`the reviewer agent hides ${n}`) { !names.contains(n) }
   }
-  assert { systemTexts(conversation).any { t => t.contains("REVIEW YOUR OWN CHANGE") and t.contains("THE REVIEWERS' REPRODUCTIONS") and t.contains("SEVERAL REVIEWS RUN AT ONCE") } }
+  assert("the agent prompt teaches delta re-review, the round cap and reproductions") {
+    systemTexts(conversation).any { t => t.contains("REVIEW ONLY THE FIXES") and t.contains("STOP AFTER TWO ROUNDS") and t.contains("ARE ITS REPRODUCTIONS") }
+  }
   "Reviewer tool visibility checks passed."
 }

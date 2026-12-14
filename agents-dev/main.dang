@@ -277,7 +277,7 @@ type AgentsDev {
     null
   }
 
-  """Check reviewer sub-agents inherit the caller's composition minus staff and reviewer, with read-only contributor and committer, plus the role."""
+  """Check reviewer sub-agents get a slim composition: read-only contributor and committer, the editor, named modules and the role, from the caller (quick) or the workspace (gate)."""
   reviewerComposition(source: Workspace!): Void @check {
     print(checkReviewerComposition(source))
     null
@@ -286,6 +286,12 @@ type AgentsDev {
   """Check the reviewer's tools: only review; roles and plumbing stay out."""
   reviewerTools(source: Workspace!): Void @check {
     print(checkReviewerTools(source))
+    null
+  }
+
+  """Check Jev requests without network calls: the payload as built, the builder's refusals, decoding responses, and send without a key."""
+  jevRequests: Void @check {
+    print(checkJevRequests)
     null
   }
 
@@ -301,7 +307,7 @@ type AgentsDev {
   # workspace artifact enumeration.
 
   """
-  Run reviewer on an eval case (agents-dev/evals/<case>/case.json) and score
+  Run the reviewer's gate on an eval case (agents-dev/evals/<case>/case.json) and score
   what it reports: each finding's value (guardrail, guidance, quick-fix,
   speed-bump, false), alarmism, a value score, noise, length, and recall on
   confirmed and vetted-real issues. Returns the scorecard as a table and
