@@ -175,6 +175,12 @@ type AgentsDev {
     null
   }
 
+  """Check explicit GitHub reads without a checkout and origin lookup with one."""
+  contributorToolboxRepos: Void @check {
+    print(checkContributorToolboxRepos)
+    null
+  }
+
   """Check mounts stay out of the GitHub toolbox snapshot."""
   contributorMountsOutsideToolbox: Void @check {
     print(checkContributorMountsOutsideToolbox)
