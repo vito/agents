@@ -1,15 +1,44 @@
-# A workspace on a one-commit git repository, for gh tool checks that need a
-# checkout but no remote.
-let contributorEmptyRepo: Workspace! {
-  container
+# A one-commit checkout, with no remote unless the check needs one.
+let contributorEmptyRepo(origin: String! = ""): Workspace! {
+  let repo = container
     .from("alpine:3.22")
     .withExec(["apk", "add", "--no-cache", "git"])
     .withWorkdir("/repo")
     .withExec(["sh", "-eu", "-c", "git init -b main; git -c user.name=Test -c user.email=test@example.com commit --allow-empty -m base"])
-    .directory("/repo")
-    .asGit
-    .head
-    .asWorkspace
+  if (origin != "") {
+    repo = repo.withExec(["git", "remote", "add", "origin", origin])
+  }
+  repo.directory("/repo").asGit.head.asWorkspace
+}
+
+# A whitespace-only token is trimmed to empty in the toolbox. gh stops at
+# its login check, after repository resolution in the review script but
+# before any API request.
+let checkContributorToolboxRepos: String! {
+  let reader = contributor(githubToken: setSecret("contributor-toolbox-token", " \n")).asReadOnly
+  let ws = directory.asWorkspace
+  let args = ["pr", "view", "42", "--repo", "example/project"]
+  let view = ghResult(reader, ws, args)
+  assert("an explicit --repo reaches gh without a checkout") {
+    view.contains("gh pr view 42 --repo example/project failed") and view.contains("gh auth login")
+  }
+  let thread = reader.reviewComments(source: ws, pr: "https://github.com/example/project/pull/42#discussion_r123") rescue {
+    e: Error => e.message
+  }
+  assert("a review URL supplies its own repository") {
+    thread.contains("## Review thread discussion_r123 on example/project#42") and thread.contains("gh auth login")
+  }
+  let missing = reader.reviewComments(source: ws, pr: "42") rescue { e: Error => e.message }
+  assert("a bare number still needs a repository") { missing.contains("cannot resolve the GitHub repository") }
+
+  let checkout = contributorEmptyRepo(origin: "https://github.com/example/origin.git")
+  let bare = reader.reviewComments(source: checkout, pr: "42") rescue { e: Error => e.message }
+  assert("a bare number uses the checkout's origin") { bare.contains("## Review comments on example/origin#42") }
+
+  let broken = directory.withNewFile(".git/HEAD", "ref: refs/heads/main\n").asWorkspace
+  let failure = ghResult(reader, broken, args)
+  assert("a broken checkout is not a directory-only workspace") { failure.contains("checkout requires a HEAD commit") }
+  "explicit targets work without Git and bare numbers use the checkout's origin"
 }
 
 # Exercise the public GitHub command without authentication or an API request.

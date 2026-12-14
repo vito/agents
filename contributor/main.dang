@@ -10,7 +10,7 @@
 # schema to learn, no tool to add for the next verb. `--json`/`--jq` are
 # for extracting one field, `gh api` for what the CLI has no verb for.
 #
-# The `gh` tool mounts the whole workspace (worktree and .git) into a
+# The `gh` tool mounts the workspace (including .git when present) into a
 # throwaway container and runs from its root, so `--body-file <path>` can
 # name a file the agent drafted with its editor, and git — hence gh —
 # sees the checkout's origin remote. The mount is a snapshot: nothing gh
@@ -244,7 +244,8 @@ type Contributor {
   }
 
   """
-  Run the GitHub CLI, `gh`, from the root of the workspace's checkout.
+  Run the GitHub CLI, `gh`, from the workspace root. Without a checkout
+  or configured remote, use `--repo owner/name` for repository-specific reads.
 
   Use it the way a human at a terminal would: `gh pr view 14174`, `gh pr
   view 14174 --comments`, `gh issue list --label bug`, `gh pr checks 14174`,
@@ -1147,23 +1148,25 @@ type Contributor {
     {{workspace: target, where: `${label} (${resolved.commitSHA}; ${state})` + keptNote}}
   }
 
-  # Shared toolbox for GitHub operations: git, gh, and jq, run from the root
-  # of the workspace's checkout. The workspace's files are mounted so
-  # `--body-file <path>` can name a file the agent wrote — including files
-  # git ignores, where drafts belong — and its git directory is mounted on
-  # top at .git so git — and therefore gh — sees the checkout: its origin
-  # remote resolves bare numbers and {owner}/{repo} placeholders when no
-  # remote is configured. Both are snapshots inside a throwaway container:
-  # nothing that runs here can write back into the workspace.
+  # Always mount the workspace snapshot so `--body-file <path>` can name a
+  # file the agent wrote, including ignored drafts. Nothing writes back.
   let toolbox(source: Workspace!): Container! {
-    ghImage
-      # The mounted git dir arrives with whatever ownership the engine gives
-      # it; keep git from refusing to read a repo it thinks is someone
-      # else's.
+    let box = ghImage
       .withExec(["git", "config", "--global", "--add", "safe.directory", "*"])
       .withWorkdir("/workspace")
       .withMountedDirectory("/workspace", toolboxTree(source))
-      .withMountedDirectory("/workspace/.git", source.git.directory)
+
+    # Workspace.git errors rather than returning null. Probe it separately
+    # so a failure materializing a real checkout's metadata still surfaces.
+    source.git.id rescue {
+      e: Error => if (e.message.hasPrefix("workspace is not in a git repository")) {
+        return box
+      } else {
+        raise e
+      }
+    }
+    # gh uses origin for bare numbers and {owner}/{repo} placeholders.
+    box.withMountedDirectory("/workspace/.git", source.git.directory)
   }
 
   # git, jq, gh and its gh-stack extension, with nothing of the workspace
