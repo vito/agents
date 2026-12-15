@@ -103,22 +103,17 @@ let testStaffMembers(source: Workspace!): String! {
     # An empty roster is an empty collection, not an error.
     assert { staff.members.keys == [] }
 
-    # A member's head is an artifact: the collection field on the module's
-    # main object contributes a `staff-member` dimension (the engine
-    # namespaces the item type by module) to the workspace schema, and
-    # `head` is a GitRef path under it.
+    # Even with an empty roster, the schema exposes a GitRef matrix keyed
+    # by the StaffMembers collection. GitRef is a type, not a dimension.
     let selected = source.artifacts.filterPathPattern(pattern: "staff/**")
     let dimensions = selected.dimensionDefinitions.{{identifier, name, itemType}}
-    assert { dimensions.any { d => d.identifier == "/staff/members" and d.name == "staff-member" and d.itemType == "StaffMember" } }
-    let paths = selected.pathDefinitions.{{uri, dimensions}}
-    assert { paths.any { p => p.uri == "dag://?git-ref=staff/members/head" and p.dimensions.contains("/staff/members") and p.dimensions.contains("type:GitRef") } }
-    # Exactly one `members` tree: the worker's Peers is minted by a function
-    # with a required argument, so it adds no second `staff-member` dimension
-    # (no staff/pull-tools/members) that would make the address ambiguous.
-    # The item type's own `type:StaffMember` dimension shares the name, but
-    # collection aliases win over type names when resolving.
-    assert { dimensions.filter { d => d.name == "staff-member" and !d.identifier.hasPrefix("type:") }.map { d => d.identifier } == ["/staff/members"] }
-    assert { !paths.any { p => p.uri.contains("pull-tools") or p.uri.contains("peers") } }
+    let membersByName = dimensions.filter { d => d.name == "staff-member" }
+    assert { membersByName.map { d => d.identifier } == ["StaffMembers"] }
+    assert { membersByName.map { d => d.itemType } == ["StaffMember"] }
+    let refs = selected.filterTypes(types: ["GitRef"]).matrices.{{name, dimensions}}
+    assert { refs.any { m => m.name == "StaffMember.head" and m.dimensions == ["StaffMembers"] } }
+    # Peers requires an argument, so it must not expose a second roster.
+    assert { selected.filterPathPattern(pattern: "staff/{pull-tools,peers}/**").matrices.{{name}}.isEmpty }
 
     # In a chief's scope the address resolves against its live roster, even
     # though the chief does not get `members` as a tool.
@@ -242,12 +237,12 @@ let testStaffPeers(source: Workspace!): String! {
     assert { peers.members.get(key: "chief").head.commitSHA == chiefWorkspace.git.head.commitSHA }
     assert { peers.members.get(key: "late").head.commitSHA == base.git.head.commitSHA }
 
-    # A worker's scope resolves the same addresses through its bound Peers,
-    # bound as the worker role binds it: `members` is not a tool, yet still
-    # a tree.
+    # A worker resolves the head matrix through its bound Peers, even though
+    # `members` is not a tool. Use the dimension identifier: its short name
+    # depends on whether the workspace also defines StaffMembers.
     let scope = llm.withWorkspace(base).withTools(peers, except: ["members"]).artifacts(include: ["staff/members"])
-    assert { scope.dimensionKeys(dimension: "staff-member") == ["chief", "late"] }
-    let head = scope.filterUri(uri: "dag://staff/members/head?staff-member=chief").one.value.{{... on GitRef!}}
+    assert { scope.dimensionKeys(dimension: "StaffPeerMembers") == ["chief", "late"] }
+    let head = scope.filterUri(uri: "dag://#StaffMember.head&StaffPeerMembers=chief").one.value.{{... on GitRef!}}
     assert { head.commitSHA == chiefWorkspace.git.head.commitSHA }
 
     # The escape hatches reach any member, chief included.
@@ -335,8 +330,7 @@ let testStaffWorker(source: Workspace!): String! {
   let workerLine = `Your staff name is "check-worker"`
   # Default composition picks the chief role, never the worker role.
   let defaults = source.artifacts.filterTypes(types: ["Expertise"]).filterPathPattern(pattern: "staff/**").items.{{ uri }}.map { a => a.uri }
-  assert("staff/agent is a default expertise") { defaults.any { u => u.contains("staff/agent") } }
-  assert("staff/worker is not a default expertise") { !defaults.any { u => u.contains("staff/worker") } }
+  assert("only the chief is a default expertise") { defaults == ["dag://#Staff.agent"] }
 
   # A chief composed from this workspace: git tools plus the staff chief role.
   let chief = llm.withWorkspace(source).spawn(
@@ -351,7 +345,7 @@ let testStaffWorker(source: Workspace!): String! {
   let worker = spawnUnder(chief, llm.withWorkspace(source), "check-worker", selected);
   {
     let uris = picked.map { e => e.artifact.uri }
-    assert("the worker inherits committer/agent and adds staff/worker") { uris.length == 2 and (uris[0] ?? "").contains("committer/agent") and (uris[1] ?? "").contains("staff/worker") }
+    assert("the worker inherits committer/agent and adds staff/worker") { uris == ["dag://#Committer.agent", "dag://#Staff.worker"] }
 
     let parent = worker.parent
     # A nullable object field stays a lazy selection in Dang: force a scalar
@@ -381,7 +375,7 @@ let testStaffWorker(source: Workspace!): String! {
     assert { !prompts.any { t => t.contains("You can hire and direct a staff") } }
     # `me` is the worker, whose parent is the chief: the roster resolves.
     let scope = conversation.artifacts(include: ["staff/members"])
-    assert { scope.dimensionKeys(dimension: "staff-member") == ["chief"] }
+    assert { scope.dimensionKeys(dimension: "StaffPeerMembers") == ["chief"] }
 
     # Reload looks every recorded entry up again in the bound workspace and
     # composes it, refreshing it in place; `me` is the owning agent. The
@@ -581,10 +575,9 @@ let testStaffCheckout(source: Workspace!): String! {
     # The record keeps its entries and gains only the new module's default:
     # staff is already recorded (as the worker role), so the target's
     # `staff/agent` is not composed and the worker stays a worker.
-    let uris = recordedUris(switched)
-    assert("checkout adds only the new module's entry") { uris.length == 3 }
-    assert("checkout keeps probe and the worker role, then adds extra") { (uris[0] ?? "").contains("probe/agent") and (uris[1] ?? "").contains("staff/worker") and (uris[2] ?? "").contains("extra/agent") }
-    assert("checkout does not compose the target's staff/agent") { !uris.any { u => u.contains("staff/agent") } }
+    assert("checkout keeps probe and the worker role, then adds only extra") {
+      recordedUris(switched) == ["dag://#Probe.agent", "dag://#Staff.worker", "dag://#Extra.agent"]
+    }
     let tools = switched.tools
     assert { tools.contains("askChief") and tools.contains("pendingOf") }
     assert { !tools.contains("interruptWorker") and !tools.contains("sendTo") }
@@ -592,7 +585,7 @@ let testStaffCheckout(source: Workspace!): String! {
     assert { prompts.filter { t => t.contains(workerLine) }.length == 1 }
     assert { !prompts.any { t => t.contains("You can hire and direct a staff") } }
     # `me` is still the worker: its chief resolves.
-    assert { switched.artifacts(include: ["staff/members"]).dimensionKeys(dimension: "staff-member") == ["chief"] }
+    assert { switched.artifacts(include: ["staff/members"]).dimensionKeys(dimension: "StaffPeerMembers") == ["chief"] }
 
     # The recorded probe entry now comes from the target, which provides the
     # same module; the new module's agent is composed on top.
@@ -660,7 +653,7 @@ let testStaffRoleWithoutStaff(source: Workspace!): String! {
     let modules = picked.map { e => e.artifact.moduleName }
     assert("the worker inherits committer and probe plus staff") { modules == ["committer", "probe", "staff"] }
     let uris = picked.map { e => e.artifact.uri }
-    assert("the worker role comes from the chief's staff entry") { (uris[2] ?? "").contains("staff/worker") }
+    assert("the worker role comes from the chief's staff entry") { uris[2] == "dag://#Staff.worker" }
     assert { here.workspace.artifacts.filterUri(uri: "dag://staff/worker").asExpertise.{{ id }}.isEmpty }
 
     let conversation = worker.snapshot.sync
@@ -670,7 +663,7 @@ let testStaffRoleWithoutStaff(source: Workspace!): String! {
     let prompts = systemTexts(conversation)
     assert { prompts.filter { t => t.contains(workerLine) }.length == 1 }
     assert { !prompts.any { t => t.contains("You can hire and direct a staff") } }
-    assert { conversation.artifacts(include: ["staff/members"]).dimensionKeys(dimension: "staff-member") == ["chief"] }
+    assert { conversation.artifacts(include: ["staff/members"]).dimensionKeys(dimension: "StaffPeerMembers") == ["chief"] }
 
     # Reload in that staff-less workspace keeps the recorded role: the
     # lookup finds no dag://staff/worker there and falls back to the record.

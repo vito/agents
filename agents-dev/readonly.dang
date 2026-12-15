@@ -32,8 +32,7 @@ let testContributorReadonly(source: Workspace!): String! {
 
   # Default composition picks the full agent, never the read-only role.
   let defaults = source.artifacts.filterTypes(types: ["Expertise"]).filterPathPattern(pattern: "contributor/**").items.{{ uri }}.map { a => a.uri }
-  assert("contributor/agent is a default expertise") { defaults.any { u => u.contains("contributor/agent") } }
-  assert("contributor/readonly is not a default expertise") { !defaults.any { u => u.contains("contributor/readonly") } }
+  assert("only the full contributor is a default expertise") { defaults == ["dag://#Contributor.agent"] }
 
   let bare = llm.withWorkspace(source)
   let full = bare.compose(expertise: expertiseAt(source, "dag://contributor/agent"))
@@ -48,7 +47,7 @@ let testContributorReadonly(source: Workspace!): String! {
   let roNames = composedToolNames(ro, bare)
   assert("the read-only contributor has only the read tools") { roNames.length == readOnlyTools.length }
   readOnlyTools.each { n => assert(`the read-only contributor has ${n}`) { roNames.contains(n) } }
-  assert("the read-only role records only contributor/readonly") { recordedUris(ro).length == 1 and (recordedUris(ro)[0] ?? "").contains("contributor/readonly") }
+  assert("the read-only role records only contributor/readonly") { recordedUris(ro) == ["dag://#Contributor.readonly"] }
   let prompts = systemTexts(ro)
   assert { prompts.any { t => t.contains("READ-ONLY GitHub tools") } }
   assert { !prompts.any { t => t.contains("`comment` and\n`updateComment` post") } }

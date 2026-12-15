@@ -256,8 +256,7 @@ let checkReviewerReport: String! {
 let checkReviewerComposition(source: Workspace!): String! {
   # Default composition picks the reviewer's agent, never its roles.
   let defaults = source.artifacts.filterTypes(types: ["Expertise"]).filterPathPattern(pattern: "reviewer/**").items.{{ uri }}.map { a => a.uri }
-  assert("default composition picks the reviewer's agent") { defaults.any { u => u.contains("reviewer/agent") } }
-  assert("default composition never picks the finder or editor roles") { !defaults.any { u => u.contains("reviewer/finder") or u.contains("reviewer/editor") } }
+  assert("only the reviewer's agent is a default expertise") { defaults == ["dag://#Reviewer.agent"] }
 
   let chief = llm.withWorkspace(source).spawn(
     name: "reviewer-composition-chief",
@@ -273,9 +272,9 @@ let checkReviewerComposition(source: Workspace!): String! {
   {
     # Staff and reviewer are gone; contributor and committer are read-only.
     let uris = picked.map { e => e.artifact.uri }
-    assert("finders get three expertise entries") { uris.length == 3 }
-    assert("finders get the read-only committer and contributor and the finder role") { (uris[0] ?? "").contains("committer/readonly") and (uris[1] ?? "").contains("contributor/readonly") and (uris[2] ?? "").contains("reviewer/finder") }
-    assert("editors get three entries ending in the editor role") { editors.length == 3 and (editors[2] ?? "").contains("reviewer/editor") }
+    let inherited = ["dag://#Committer.readonly", "dag://#Contributor.readonly"]
+    assert("finders inherit read-only tools plus the finder role") { uris == inherited + ["dag://#Reviewer.finder"] }
+    assert("editors inherit read-only tools plus the editor role") { editors == inherited + ["dag://#Reviewer.editor"] }
 
     let conversation = finder.snapshot.sync
     assert("the finder's conversation records the picked expertise") { recordedUris(conversation) == uris }
@@ -315,7 +314,9 @@ let checkReviewerComposition(source: Workspace!): String! {
       }
     }
     mixed.stop
-    assert("an older committer falls back to the reviewer's read-only committer role") { fallback.length == 2 and (fallback[0] ?? "").contains("committer/readonly") and (fallback[1] ?? "").contains("reviewer/editor") }
+    assert("an older committer falls back to the reviewer's read-only committer role") {
+      fallback == ["dag://#Committer.readonly", "dag://#Reviewer.editor"]
+    }
     null
   } rescue { e: Error => {
     finder.stop
